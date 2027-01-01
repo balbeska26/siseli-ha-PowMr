@@ -81,6 +81,24 @@ def _parse_publish(packet: bytes) -> Optional[tuple[str, bytes]]:
 
     return topic, packet[idx:]
 
+def _parse_subscribe_topics(packet: bytes) -> list[str]:
+    if ((packet[0] >> 4) & 0x0F) != 8:
+        return []
+    idx = 1
+    while idx < len(packet) and (packet[idx] & 0x80):
+        idx += 1
+    idx += 3
+
+    topics = []
+    while idx + 2 <= len(packet):
+        t_len = int.from_bytes(packet[idx : idx + 2], "big")
+        idx += 2
+        if idx + t_len + 1 > len(packet):
+            break
+        topics.append(packet[idx : idx + t_len].decode("utf-8", errors="ignore"))
+        idx += t_len + 1
+    return topics
+
 def _build_publish(topic: str, payload: bytes) -> bytes:
     topic_bytes = topic.encode("utf-8")
     var_header = len(topic_bytes).to_bytes(2, "big") + topic_bytes
@@ -131,13 +149,22 @@ class _ProxySession:
             parts = topic.split("/")
             if len(parts) >= 2 and parts[0] == "dtu":
                 self.dtu_id = parts[1]
-                self.rpc_topic = f"dtu/{self.dtu_id}/sub/event/dev_rpc"
+                if not self.rpc_topic:
+                    self.rpc_topic = f"dtu/{self.dtu_id}/sub/event/dev_rpc"
                 log(f"[MQTT PROXY] Detected DTU={self.dtu_id}, RPC topic={self.rpc_topic}", level="info")
     async def _dtu_to_cloud(self) -> None:
         while self.running:
             pkt = await _read_mqtt_packet(self.dtu_reader)
             if pkt is None:
                 break
+
+            sub_topics = _parse_subscribe_topics(pkt)
+            if sub_topics:
+                log(f"[MQTT PROXY] DTU subscribed to: {sub_topics}", level="info")
+                for st in sub_topics:
+                    if "rpc" in st and not st.endswith("_reply"):
+                        self.rpc_topic = st
+                        log(f"[MQTT PROXY] Learned exact RPC topic from SUBSCRIBE: {self.rpc_topic}", level="info")
 
             parsed = _parse_publish(pkt)
             if parsed:
