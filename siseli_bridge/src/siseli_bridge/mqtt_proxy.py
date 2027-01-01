@@ -245,29 +245,30 @@ class _ProxySession:
                 self.cloud_writer.close()
 
 
-def _iptables_rule(inverter_ip: str, target_host: str, target_port: int, proxy_port: int) -> list[str]:
-    return [
-        "-t", "nat", "PREROUTING",
-        "-s", inverter_ip,
-        "-d", target_host,
-        "-p", "tcp",
-        "--dport", str(target_port),
-        "-j", "REDIRECT",
-        "--to-ports", str(proxy_port),
-    ]
-
-
 def enable_iptables_redirect(inverter_ip: str, target_host: str, target_port: int, proxy_port: int) -> None:
     subprocess.run(["sysctl", "-w", "net.ipv4.ip_forward=1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    rule = _iptables_rule(inverter_ip, target_host, target_port, proxy_port)
-    check_cmd = ["iptables", rule[0], rule[1], "-C", *rule[2:]]
-    if subprocess.run(check_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
-        add_cmd = ["iptables", rule[0], rule[1], "-A", *rule[2:]]
-        subprocess.run(add_cmd, check=True)
-        log(
-            f"[MQTT PROXY] iptables REDIRECT enabled: {inverter_ip} -> {target_host}:{target_port} => :{proxy_port}",
-            level="info",
-        )
+    # Удаляем старую таблицу, если осталась после перезапуска, и создаём чистую
+    subprocess.run(["nft", "delete", "table", "ip", "siseli_mitm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ruleset = (
+        f"table ip siseli_mitm {{\n"
+        f"  chain prerouting {{\n"
+        f"    type nat hook prerouting priority dstnat; policy accept;\n"
+        f"    ip saddr {inverter_ip} ip daddr {target_host} tcp dport {target_port} redirect to :{proxy_port}\n"
+        f"  }}\n"
+        f"}}\n"
+    )
+    subprocess.run(["nft", "-f", "-"], input=ruleset.encode("utf-8"), check=True)
+    log(
+        f"[MQTT PROXY] nftables REDIRECT enabled: {inverter_ip} -> {target_host}:{target_port} => :{proxy_port}",
+        level="info",
+    )
+
+def disable_iptables_redirect(inverter_ip: str, target_host: str, target_port: int, proxy_port: int) -> None:
+    try:
+        subprocess.run(["nft", "delete", "table", "ip", "siseli_mitm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        log("[MQTT PROXY] nftables REDIRECT removed", level="info")
+    except Exception as exc:
+        log(f"[MQTT PROXY] Could not remove nftables table: {exc}", level="warning")
 
 
 def disable_iptables_redirect(inverter_ip: str, target_host: str, target_port: int, proxy_port: int) -> None:
