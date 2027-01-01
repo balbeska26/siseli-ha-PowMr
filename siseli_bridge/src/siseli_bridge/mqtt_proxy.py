@@ -152,6 +152,7 @@ class _ProxySession:
                 if not self.rpc_topic:
                     self.rpc_topic = f"dtu/{self.dtu_id}/sub/service/dev_rpc"
                 log(f"[MQTT PROXY] Detected DTU={self.dtu_id}, RPC topic={self.rpc_topic}", level="info")
+
     async def _dtu_to_cloud(self) -> None:
         while self.running:
             pkt = await _read_mqtt_packet(self.dtu_reader)
@@ -173,7 +174,8 @@ class _ProxySession:
 
                 if topic.endswith("/dev_rpc_reply"):
                     try:
-                        data = json.loads(payload.decode("utf-8"))
+                        start = payload.find(b"{")
+                        data = json.loads(payload[start:].decode("utf-8")) if start >= 0 else {}
                         token = data.get("t")
                         if token in self.injected_tokens:
                             self.injected_tokens.remove(token)
@@ -211,7 +213,7 @@ class _ProxySession:
 
             await self._send_to_dtu(pkt)
 
-  async def _injector(self) -> None:
+    async def _injector(self) -> None:
         await asyncio.sleep(10)
         while self.running:
             if not self.rpc_topic:
@@ -330,7 +332,6 @@ def enable_iptables_redirect(inverter_ip: str, target_host: str, target_port: in
     else:
         log(f"[MQTT PROXY] nftables ERROR: {res.stderr.decode('utf-8', errors='ignore')}", level="error")
 
-
 def disable_iptables_redirect(inverter_ip: str, target_host: str, target_port: int, proxy_port: int) -> None:
     try:
         subprocess.run(["nft", "delete", "table", "ip", "siseli_mitm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -374,4 +375,3 @@ def start_mqtt_proxy(
     thread = threading.Thread(target=_runner, name="mqtt-mitm-proxy", daemon=True)
     thread.start()
     return thread
-
