@@ -246,8 +246,20 @@ class _ProxySession:
 
 
 def enable_iptables_redirect(inverter_ip: str, target_host: str, target_port: int, proxy_port: int) -> None:
-    subprocess.run(["sysctl", "-w", "net.ipv4.ip_forward=1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    # Удаляем старую таблицу, если осталась после перезапуска, и создаём чистую
+    for param in (
+        "net.ipv4.ip_forward=1",
+        "net.ipv4.conf.all.rp_filter=0",
+        "net.ipv4.conf.default.rp_filter=0",
+    ):
+        subprocess.run(["sysctl", "-w", param], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # Снимаем rp_filter со всех активных сетевых интерфейсов (eth0, end0 и др.)
+    subprocess.run(
+        ["sh", "-c", "for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > \"$f\"; done"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
     subprocess.run(["nft", "delete", "table", "ip", "siseli_mitm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     ruleset = (
         f"table ip siseli_mitm {{\n"
@@ -255,14 +267,18 @@ def enable_iptables_redirect(inverter_ip: str, target_host: str, target_port: in
         f"    type nat hook prerouting priority dstnat; policy accept;\n"
         f"    ip saddr {inverter_ip} ip daddr {target_host} tcp dport {target_port} redirect to :{proxy_port}\n"
         f"  }}\n"
+        f"  chain forward {{\n"
+        f"    type filter hook forward priority filter; policy accept;\n"
+        f"    ip saddr {inverter_ip} accept\n"
+        f"    ip daddr {inverter_ip} accept\n"
+        f"  }}\n"
         f"}}\n"
     )
     subprocess.run(["nft", "-f", "-"], input=ruleset.encode("utf-8"), check=True)
     log(
-        f"[MQTT PROXY] nftables REDIRECT enabled: {inverter_ip} -> {target_host}:{target_port} => :{proxy_port}",
+        f"[MQTT PROXY] nftables REDIRECT + rp_filter=0 enabled: {inverter_ip} -> {target_host}:{target_port} => :{proxy_port}",
         level="info",
     )
-
 def disable_iptables_redirect(inverter_ip: str, target_host: str, target_port: int, proxy_port: int) -> None:
     try:
         subprocess.run(["nft", "delete", "table", "ip", "siseli_mitm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
