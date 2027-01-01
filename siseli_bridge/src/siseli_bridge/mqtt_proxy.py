@@ -13,7 +13,6 @@ POLL_PERIOD_MS = 3000
 POLL_DURATION_MS = 180000
 BLOCKS_TO_POLL = ["PS4Z", "Sgx0", "zsui"]
 
-
 def _encode_remaining_length(length: int) -> bytes:
     encoded = bytearray()
     while True:
@@ -25,7 +24,6 @@ def _encode_remaining_length(length: int) -> bytes:
         if length == 0:
             break
     return bytes(encoded)
-
 
 async def _read_mqtt_packet(reader: asyncio.StreamReader) -> Optional[bytes]:
     try:
@@ -58,7 +56,6 @@ async def _read_mqtt_packet(reader: asyncio.StreamReader) -> Optional[bytes]:
 
     return first_byte + bytes(raw_len_bytes) + payload
 
-
 def _parse_publish(packet: bytes) -> Optional[tuple[str, bytes]]:
     if ((packet[0] >> 4) & 0x0F) != 3:
         return None
@@ -84,17 +81,14 @@ def _parse_publish(packet: bytes) -> Optional[tuple[str, bytes]]:
 
     return topic, packet[idx:]
 
-
 def _build_publish(topic: str, payload: bytes) -> bytes:
     topic_bytes = topic.encode("utf-8")
     var_header = len(topic_bytes).to_bytes(2, "big") + topic_bytes
     remaining = var_header + payload
     return bytes([0x30]) + _encode_remaining_length(len(remaining)) + remaining
 
-
 def _gen_token(length: int = 8) -> str:
     return "".join(random.choices(string.ascii_letters + string.digits, k=length))
-
 
 class _ProxySession:
     def __init__(
@@ -139,7 +133,6 @@ class _ProxySession:
                 self.dtu_id = parts[1]
                 self.rpc_topic = f"dtu/{self.dtu_id}/sub/event/dev_rpc"
                 log(f"[MQTT PROXY] Detected DTU={self.dtu_id}, RPC topic={self.rpc_topic}", level="info")
-
     async def _dtu_to_cloud(self) -> None:
         while self.running:
             pkt = await _read_mqtt_packet(self.dtu_reader)
@@ -244,16 +237,40 @@ class _ProxySession:
             if self.cloud_writer:
                 self.cloud_writer.close()
 
+async def _tcp_relay_session(
+    client_reader: asyncio.StreamReader,
+    client_writer: asyncio.StreamWriter,
+    remote_host: str,
+    remote_port: int,
+) -> None:
+    try:
+        remote_reader, remote_writer = await asyncio.open_connection(remote_host, remote_port)
+    except Exception as exc:
+        log(f"[HTTP RELAY] Connect to {remote_host}:{remote_port} failed: {exc}", level="warning")
+        client_writer.close()
+        return
+
+    async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                data = await src.read(4096)
+                if not data:
+                    break
+                dst.write(data)
+                await dst.drain()
+        except Exception:
+            pass
+        finally:
+            if not dst.is_closing():
+                dst.close()
+
+    await asyncio.gather(
+        pipe(client_reader, remote_writer),
+        pipe(remote_reader, client_writer),
+    )
 
 def enable_iptables_redirect(inverter_ip: str, target_host: str, target_port: int, proxy_port: int) -> None:
-    for param in (
-        "net.ipv4.ip_forward=1",
-        "net.ipv4.conf.all.rp_filter=0",
-        "net.ipv4.conf.default.rp_filter=0",
-    ):
-        subprocess.run(["sysctl", "-w", param], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-    # Снимаем rp_filter со всех активных сетевых интерфейсов (eth0, end0 и др.)
+    subprocess.run(["sysctl", "-w", "net.ipv4.ip_forward=1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(
         ["sh", "-c", "for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > \"$f\"; done"],
         stdout=subprocess.DEVNULL,
@@ -264,38 +281,24 @@ def enable_iptables_redirect(inverter_ip: str, target_host: str, target_port: in
     ruleset = (
         f"table ip siseli_mitm {{\n"
         f"  chain prerouting {{\n"
-        f"    type nat hook prerouting priority dstnat; policy accept;\n"
+        f"    type nat hook prerouting priority -150; policy accept;\n"
         f"    ip saddr {inverter_ip} ip daddr {target_host} tcp dport {target_port} redirect to :{proxy_port}\n"
-        f"  }}\n"
-        f"  chain forward {{\n"
-        f"    type filter hook forward priority filter; policy accept;\n"
-        f"    ip saddr {inverter_ip} accept\n"
-        f"    ip daddr {inverter_ip} accept\n"
+        f"    ip saddr {inverter_ip} ip daddr 8.212.16.60 tcp dport 80 redirect to :{proxy_port + 1}\n"
         f"  }}\n"
         f"}}\n"
     )
     subprocess.run(["nft", "-f", "-"], input=ruleset.encode("utf-8"), check=True)
     log(
-        f"[MQTT PROXY] nftables REDIRECT + rp_filter=0 enabled: {inverter_ip} -> {target_host}:{target_port} => :{proxy_port}",
+        f"[MQTT PROXY] nftables REDIRECT enabled: MQTT -> :{proxy_port}, HTTP(8.212.16.60:80) -> :{proxy_port + 1}",
         level="info",
     )
+
 def disable_iptables_redirect(inverter_ip: str, target_host: str, target_port: int, proxy_port: int) -> None:
     try:
         subprocess.run(["nft", "delete", "table", "ip", "siseli_mitm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         log("[MQTT PROXY] nftables REDIRECT removed", level="info")
     except Exception as exc:
         log(f"[MQTT PROXY] Could not remove nftables table: {exc}", level="warning")
-
-
-def disable_iptables_redirect(inverter_ip: str, target_host: str, target_port: int, proxy_port: int) -> None:
-    try:
-        rule = _iptables_rule(inverter_ip, target_host, target_port, proxy_port)
-        del_cmd = ["iptables", rule[0], rule[1], "-D", *rule[2:]]
-        subprocess.run(del_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        log("[MQTT PROXY] iptables REDIRECT removed", level="info")
-    except Exception as exc:
-        log(f"[MQTT PROXY] Could not remove iptables rule: {exc}", level="warning")
-
 
 def start_mqtt_proxy(
     cloud_host: str,
@@ -309,22 +312,28 @@ def start_mqtt_proxy(
         asyncio.set_event_loop(loop)
 
         async def _serve() -> None:
-            server = await asyncio.start_server(
+            mqtt_server = await asyncio.start_server(
                 lambda r, w: _ProxySession(
                     r, w, cloud_host, cloud_port, on_dtu_publish, on_cloud_publish
                 ).run(),
                 "0.0.0.0",
                 listen_port,
             )
-            log(
-                f"[MQTT PROXY] Listening on 0.0.0.0:{listen_port} -> {cloud_host}:{cloud_port}",
-                level="info",
+            http_server = await asyncio.start_server(
+                lambda r, w: _tcp_relay_session(r, w, "8.212.16.60", 80),
+                "0.0.0.0",
+                listen_port + 1,
             )
-            async with server:
-                await server.serve_forever()
+            log(f"[MQTT PROXY] Listening on :{listen_port} (MQTT) and :{listen_port + 1} (HTTP)", level="info")
+            async with mqtt_server, http_server:
+                await asyncio.gather(
+                    mqtt_server.serve_forever(),
+                    http_server.serve_forever(),
+                )
 
         loop.run_until_complete(_serve())
 
     thread = threading.Thread(target=_runner, name="mqtt-mitm-proxy", daemon=True)
     thread.start()
     return thread
+
