@@ -211,22 +211,25 @@ class _ProxySession:
 
             await self._send_to_dtu(pkt)
 
-    async def _injector(self) -> None:
+  async def _injector(self) -> None:
+        await asyncio.sleep(10)
         while self.running:
-            await asyncio.sleep(5)
             if not self.rpc_topic:
+                await asyncio.sleep(2)
                 continue
 
             if len(self.injected_tokens) > 10:
                 self.injected_tokens.clear()
 
             token = _gen_token(8)
+            sender_id = _gen_token(9)
             self.injected_tokens.add(token)
 
             cmd = {
-                "i": 513,
                 "c": 5,
                 "t": token,
+                "s": sender_id,
+                "i": 513,
                 "b": {
                     "cns": BLOCKS_TO_POLL,
                     "rp": POLL_PERIOD_MS,
@@ -234,12 +237,12 @@ class _ProxySession:
                     "sc": 1,
                 },
             }
-            payload = json.dumps(cmd, separators=(",", ":")).encode("utf-8")
+            payload = b"\x00" + json.dumps(cmd, separators=(",", ":")).encode("utf-8")
             pkt = _build_publish(self.rpc_topic, payload)
 
             log(f"[MQTT PROXY] Injecting poll RPC to {self.rpc_topic} (t={token})", level="info")
             await self._send_to_dtu(pkt)
-            await asyncio.sleep(INJECT_INTERVAL_SEC - 5)
+            await asyncio.sleep(INJECT_INTERVAL_SEC)
 
     async def run(self) -> None:
         peer = self.dtu_writer.get_extra_info("peername")
