@@ -150,7 +150,7 @@ class _ProxySession:
             if len(parts) >= 2 and parts[0] == "dtu":
                 self.dtu_id = parts[1]
                 if not self.rpc_topic:
-                    self.rpc_topic = f"dtu/{self.dtu_id}/sub/event/dev_rpc"
+                    self.rpc_topic = f"dtu/{self.dtu_id}/sub/service/dev_rpc"
                 log(f"[MQTT PROXY] Detected DTU={self.dtu_id}, RPC topic={self.rpc_topic}", level="info")
     async def _dtu_to_cloud(self) -> None:
         while self.running:
