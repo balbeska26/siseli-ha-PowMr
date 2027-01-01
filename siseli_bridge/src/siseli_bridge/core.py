@@ -37,6 +37,11 @@ from .mqtt import (
     set_temperature_telemetry_available,
     start_mqtt,
 )
+from .mqtt_proxy import (
+    disable_iptables_redirect,
+    enable_iptables_redirect,
+    start_mqtt_proxy,
+)
 from .parsers import (
     SEEN_MQTT_TOPICS,
     SolarParser,
@@ -51,16 +56,21 @@ from .version import __version__ as VERSION
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 logging.getLogger("scapy.runtime").setLevel(logging.ERROR)
 
+PROXY_LISTEN_PORT = 18830
+
+
 def norm_mac(mac: Optional[str]) -> Optional[str]:
     if not mac:
         return None
     return mac.strip().lower().replace("-", ":")
+
 
 def send_layer2(frame, iface: Optional[str] = None) -> None:
     if iface:
         sendp(frame, verbose=False, iface=iface)
     else:
         sendp(frame, verbose=False)
+
 
 INV_MAC: Optional[str] = None
 RTR_MAC: Optional[str] = None
@@ -75,23 +85,6 @@ ENERGY_COUNTER_KEYS = (
     "c_grid_import_energy_kwh",
 )
 
-# The residual load + charge - PV - discharge cannot resolve to zero while the
-# inverter supplies the load. Battery current is read in whole amps from 4508/
-# 4509, so discharge power is quantized to one battery-voltage step (about
-# 26 W on a 24 V bank, about 52 W on a 48 V one); the four integer operands
-# can only cancel within that step. Over six days of logged frames, inverter-
-# mode residuals reached 103 W (p90 16 W) and did not correlate with charge
-# power, while bypassed frames carried genuine imports as small as 1 W.
-#
-# So the deadband applies only while the inverter supplies the load, where the
-# measured noise ceiling was 103 W on a 26.3 V bank (3.9 steps) and every
-# residual was an isolated single sample. The constant is set one quantum above
-# that ceiling, covering a 48 V installation's wider floor as well. Inverter
-# mode can only import in order to charge, and observed grid charging there is
-# an order of magnitude larger, so the band never hides a real import. Bypass
-# mode is never gated: the utility then feeds the load directly, and a small
-# residual is a real small import (observed down to 1 W, persisting up to 17
-# consecutive polls).
 GRID_IMPORT_DEADBAND_STEPS = 4.0
 
 
@@ -106,9 +99,6 @@ def load_cached_state(path: str = STATE_CACHE_FILE) -> None:
                 log(f"[CACHE] Ignoring {path}: expected an object, got {type(cached).__name__}", level="error")
                 return
 
-            # The energy counters are state_class: total_increasing, so a corrupt or
-            # negative value can never correct itself downward. Drop those rather
-            # than restoring them.
             dropped = []
             for key in ENERGY_COUNTER_KEYS:
                 value = cached.get(key)
@@ -133,20 +123,12 @@ def load_cached_state(path: str = STATE_CACHE_FILE) -> None:
     except Exception as e:
         log(f"[CACHE] Error loading state: {e}", level="error")
 
+
 OWN_MAC: Optional[str] = None
-#: Inverter packets dropped because they were not broker traffic, by protocol.
-#: Surfaced in the health line so the need for FORWARD_ALL_INVERTER_TRAFFIC can be
-#: judged from evidence rather than guessed at.
 DROPPED_NON_TARGET = {}
 
 
 def resolve_own_mac() -> Optional[str]:
-    """Our own MAC on the capture interface, or None if it cannot be determined.
-
-    Used to recognise the frames we ourselves re-emitted. Without it those frames are
-    indistinguishable from inverter traffic, which is why the health line reported the
-    bridge's own MAC as both an inverter and a router address.
-    """
     global OWN_MAC
     if OWN_MAC is not None:
         return OWN_MAC
@@ -163,20 +145,10 @@ LAST_PACKET_TS = 0.0
 MODBUS_REGISTER_CACHE_FILE = "/data/modbus_registers.json"
 PENDING_MODBUS: dict[str, dict] = {}
 MODBUS_REGISTERS: dict[str, dict] = {}
-
-
 def publish_powmr_live_block(address: int, values: list[int]) -> None:
-    """Publish the two passive live-data blocks used by PowMr Wi-Fi dongles.
-
-    These are ordinary Modbus replies initiated by the real Siseli cloud.  The
-    bridge never sends a request; it merely translates a complete observed
-    reply when the cloud asks for one of the well-known live blocks.
-    """
+    """Publish the two passive live-data blocks used by PowMr Wi-Fi dongles."""
     state_update: dict[str, object] = {}
 
-    # Siseli may request these same live registers individually instead of in
-    # the contiguous block below.  This is the pattern observed from the
-    # ECO/MAX-730 cloud session, so accept one-register reads too.
     individual_live_registers = {
         4502: ("grid_v", 0.1),
         4503: ("grid_hz", 0.1),
@@ -203,10 +175,6 @@ def publish_powmr_live_block(address: int, values: list[int]) -> None:
         elif key == "out_v":
             state_update["load_enabled"] = values[0] >= 900
 
-    # POW-HVM3.6M family: FC03, unit 5, 45 registers from 4501.
-    # Register names/scales are corroborated by the PowMr Wi-Fi bridge protocol
-    # and the ESPHome PowMr register map.  Do not decode partial/different
-    # blocks as this model family has variant-specific holding registers.
     elif address == 4501 and len(values) == 45:
         settings_flags = values[34]
         pv_voltage = values[3] / 10.0
@@ -214,13 +182,6 @@ def publish_powmr_live_block(address: int, values: list[int]) -> None:
         bat_voltage = values[5] / 10.0
         battery_charge_power = bat_voltage * values[7] if values[7] > 0 else 0.0
         battery_discharge_power = bat_voltage * values[8] if values[8] > 0 else 0.0
-        # A few reads per week (~1 in 4400) arrive shifted, so every field is
-        # wrong: AC input reads 145 V at 103.4 Hz, output reads 35.9 V at
-        # 35.1 Hz, and the 24 V bank reads 2.3 V. Both frequencies are far
-        # outside any valid reading on the one such frame in 4429 logged, so
-        # they reject it without assuming a battery voltage (a 48 V
-        # installation on the same firmware would fail such a window). A
-        # frequency of exactly 0 is legitimate: no AC input at night.
         grid_freq = values[2] / 10.0
         out_freq = values[10] / 10.0
         plausible = (grid_freq == 0.0 or 40.0 <= grid_freq <= 70.0) and (
@@ -231,14 +192,6 @@ def publish_powmr_live_block(address: int, values: list[int]) -> None:
             load_power + battery_charge_power - pv_power - battery_discharge_power,
             0.0,
         )
-        # Suppress sub-quantum residuals while the inverter supplies the load.
-        # In that mode the AC input only ever charges the battery, so a grid
-        # reading below one and a half battery-voltage steps is the rounding
-        # floor of four integer operands, not a small utility draw. Logged
-        # inverter-mode residuals are isolated single samples; genuine bypassed
-        # imports persist for several consecutive polls, so they are never at
-        # risk here. The comparison uses the measured output and AC-input
-        # voltages, which is also what distinguishes the two modes elsewhere.
         grid_v = values[1] / 10.0
         out_v = values[9] / 10.0
         if (
@@ -247,10 +200,6 @@ def publish_powmr_live_block(address: int, values: list[int]) -> None:
             and grid_import_power < GRID_IMPORT_DEADBAND_STEPS * bat_voltage
         ):
             grid_import_power = 0.0
-        # A shifted frame's operands are all garbage, so their residual is not a
-        # reading in either direction. Omit it for the same reason the mode
-        # flags are omitted: Home Assistant integrates this channel, and a
-        # fabricated nonzero sample would book energy that never flowed.
         grid_import_key = (
             {"c_grid_import_power_w": int(round(grid_import_power))}
             if plausible
@@ -261,9 +210,6 @@ def publish_powmr_live_block(address: int, values: list[int]) -> None:
             "grid_hz": values[2] / 10.0,
             "pv_v": pv_voltage,
             "pv_w": pv_power,
-            # This model exposes PV voltage and power but no PV-current
-            # register in its live block. Make the derived nature explicit in
-            # discovery while still providing the useful electrical value.
             "pv_current_a": round(pv_power / pv_voltage, 2) if pv_voltage > 0 else 0.0,
             "pv_surplus_w": max(pv_power - load_power, 0),
             "pv_generating": bool(pv_power > 0),
@@ -275,40 +221,18 @@ def publish_powmr_live_block(address: int, values: list[int]) -> None:
             "c_battery_discharge_power_w": int(round(battery_discharge_power)),
             "out_v": out_v,
             "out_hz": values[10] / 10.0,
-            # This inverter reports apparent power at 4512 and active power at
-            # 4513. Multiple natural-load samples confirmed the labels are
-            # reversed from some published PowMr maps (W must not exceed VA).
             "apparent_va": values[11],
             "load_w": load_power,
             "load_pct": values[13],
             **grid_import_key,
             "overload_flag_raw": values[15],
-            # Published maps express the mask in wire-byte order. This bridge
-            # has already decoded the low-byte-first word, so 0x0100 becomes 1.
             "overload_active": bool(values[15] & 0x0001),
             "status_code": values[29],
-            # Mode flags are omitted entirely on an implausible frame so the
-            # retained value survives, rather than being overwritten with a
-            # fabricated reading.
-            #
-            # 4553 bit6, the mask published for output enabled, is set in
-            # 872/872 logged companion frames and never once cleared: over 30
-            # days of history the binary sensor never read "off". It carries no
-            # information on this firmware, so derive the state from the AC
-            # output the inverter actually produces.
-            #
-            # grid_active is likewise measured, not decoded: the 4554 "grid"
-            # masks (0x0001/0x0080) are not grid bits on this firmware, since
-            # 0x0080 is never set and 0x0001 tracks inverter mode. 9678 samples
-            # over 7 days showed grid_v ~113-115 V whether the inverter was
-            # inverting or in utility bypass.
             **(
                 {"load_enabled": values[9] >= 900, "grid_active": values[1] >= 500}
                 if plausible
                 else {}
             ),
-            # Read-only mirrors of the inverter LCD P-program menu. The flags
-            # use masks byte-swapped from the published raw-wire register map.
             "settings_flags_4535_raw": settings_flags,
             "overload_restart_function": "On" if settings_flags & 0x0008 else "Off",
             "over_temperature_restart_function": "On" if settings_flags & 0x0010 else "Off",
@@ -320,8 +244,6 @@ def publish_powmr_live_block(address: int, values: list[int]) -> None:
             "record_fault_code": "On" if settings_flags & 0x0100 else "Off",
             "battery_equalization_mode": "Enable" if settings_flags & 0x0200 else "Disable",
             "battery_equalization_immediate": "On" if settings_flags & 0x0400 else "Off",
-            # POW-LVM3.6M P16 has three charger-source choices. This model's
-            # live register 4536 value 2 was confirmed against LCD code OSO.
             "charging_priority_order": {
                 0: "Solar first (CSO)",
                 1: "Solar and Utility (SNU)",
@@ -347,19 +269,10 @@ def publish_powmr_live_block(address: int, values: list[int]) -> None:
             state_update["load_power_factor"] = round(100.0 * values[12] / values[11], 1)
         if values[9] > 0:
             state_update["load_current_a"] = round(values[11] / (values[9] / 10.0), 2)
-    # Read-only companion status block used by the original PowMr dongle.
-    # Retain the strict block length so setting reads cannot be misclassified.
     elif address == 4546 and len(values) == 16:
         flags_4553 = values[7]
         flags_4554 = values[8]
         state_update = {
-            # 4554 bit0 is the inverter-mode flag on this firmware, not a grid
-            # flag: it matched "inverter supplying the AC bus" (out_v > grid_v
-            # + 2 V) in 872/872 logged 4546 frames, while the 0x0100 bit the
-            # community maps use for on_battery was never set once, which made
-            # the binary sensor permanently off. 4553 bit4 carries the same
-            # information. Community masks are written for the raw big-endian
-            # view, so 0x0100 becomes 0x0001 here (low-byte-first words).
             "on_battery": bool(flags_4554 & 0x0001),
             "charger_status": {0: "Off", 1: "Idle", 2: "Active"}.get(values[9], f"Code {values[9]} (variant)"),
             "charger_status_raw": values[9],
@@ -390,7 +303,6 @@ def publish_powmr_live_block(address: int, values: list[int]) -> None:
     publish_grouped_state(state_update)
     log_kv("[MODBUS LIVE TELEMETRY]", address=address, values=state_update)
 
-
 def _siseli_json(payload: bytes) -> Optional[dict]:
     """Decode a Siseli MQTT payload, which may have a leading NUL byte."""
     start = payload.find(b"{")
@@ -418,7 +330,6 @@ def _valid_modbus_frame(frame: bytes) -> bool:
 
 
 def _decode_live_register(data: bytes) -> int:
-    """Decode the ECO/MAX-730's low-byte-first 16-bit response words."""
     if len(data) != 2:
         raise ValueError("a register must contain exactly two bytes")
     return int.from_bytes(data, "little")
@@ -433,7 +344,6 @@ def _persist_modbus_registers() -> None:
 
 
 def record_modbus_request(payload: bytes) -> None:
-    """Remember a cloud Modbus read request; this is passive observation only."""
     message = _siseli_json(payload)
     if not message:
         return
@@ -448,7 +358,6 @@ def record_modbus_request(payload: bytes) -> None:
     if len(frame) != 8 or not _valid_modbus_frame(frame) or frame[1] not in {3, 4}:
         return
 
-    # Bound the short-lived correlation map in case a device disconnects mid-RPC.
     if len(PENDING_MODBUS) >= 128:
         oldest = min(PENDING_MODBUS, key=lambda key: PENDING_MODBUS[key]["seen"])
         PENDING_MODBUS.pop(oldest, None)
@@ -464,7 +373,6 @@ def record_modbus_request(payload: bytes) -> None:
 
 
 def record_modbus_response(payload: bytes) -> None:
-    """Match a dongle reply to a cloud read request and record raw registers."""
     message = _siseli_json(payload)
     if not message:
         return
@@ -514,7 +422,6 @@ def record_modbus_response(payload: bytes) -> None:
 
 
 def accept_local_telemetry_datagram(payload: bytes, source_ip: str) -> bool:
-    """Validate a read-only frame from the dedicated PowMr gateway."""
     if source_ip != LOCAL_TELEMETRY_SOURCE:
         return False
     try:
@@ -556,10 +463,6 @@ def accept_local_telemetry_datagram(payload: bytes, source_ip: str) -> bool:
         _decode_live_register(frame[offset:offset + 2])
         for offset in frame_spec[2]
     ]
-    # Local Modbus telemetry is as fully validated as a decoded cloud payload.
-    # Feed it into the shared freshness watchdog; otherwise the bridge-level
-    # availability flips offline after TELEMETRY_TIMEOUT_SEC even while these
-    # samples continue arriving every minute.
     _state.LAST_TELEMETRY_TS = time.time()
     publish_powmr_live_block(address, registers)
     if address == 4501:
@@ -571,7 +474,6 @@ def accept_local_telemetry_datagram(payload: bytes, source_ip: str) -> bool:
 
 
 def local_telemetry_listener() -> None:
-    """Receive independently validated telemetry frames; never inverter commands."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
         listener.bind(("0.0.0.0", LOCAL_TELEMETRY_PORT))
         listener.settimeout(1.0)
@@ -591,6 +493,7 @@ def local_telemetry_listener() -> None:
                 return
             if not accept_local_telemetry_datagram(payload, peer[0]):
                 log_kv("[LOCAL TELEMETRY REJECTED]", source=peer[0], bytes=len(payload))
+
 
 class ArpSpoofer:
     def resolve_macs(self) -> None:
@@ -632,106 +535,34 @@ class ArpSpoofer:
 
 arp_spoofer = ArpSpoofer()
 
-
-# TCP flag bits we care about. Checked numerically -- scapy exposes flags as a
-# FlagValue, and comparing it to strings silently never matches.
 TCP_FIN = 0x01
 TCP_SYN = 0x02
 TCP_RST = 0x04
 TCP_ACK = 0x10
 
 
-def handle_inverter_tcp_packet(pkt) -> None:
-    flow_key = (pkt[IP].src, int(pkt[TCP].sport), pkt[IP].dst, int(pkt[TCP].dport))
-    flags = int(pkt[TCP].flags)
-
-    # Connection lifecycle is handled before the payload guard, because SYN, FIN and
-    # RST carry no payload. Without this, a reconnect that reused the same socket
-    # pair inside the stale window inherited the dead connection's next_seq and every
-    # segment looked like a giant gap.
-    if flags & TCP_RST or flags & TCP_FIN:
-        drop_flow(flow_key)
-        return
-    if (flags & TCP_SYN) and not (flags & TCP_ACK):
-        # The SYN itself consumes one sequence number.
-        reset_flow(flow_key, initial_seq=int(pkt[TCP].seq) + 1)
-        return
-
-    if Raw not in pkt:
-        return
-
-    payload = bytes(pkt[Raw].load)
-    if not payload:
-        return
-
-    seq = int(pkt[TCP].seq)
-
-    packets = append_stream_data(flow_key, seq, payload)
-
-    if not packets:
-        return
-
-    for packet in packets:
-        if LOG_PACKETS:
-            ptype = mqtt_type_name(packet[0])
-            log(
-                f"[MQTT PACKET] {pkt[IP].src}:{int(pkt[TCP].sport)} -> "
-                f"{pkt[IP].dst}:{int(pkt[TCP].dport)} type={ptype} len={len(packet)} "
-                f"first16={packet[:16].hex()}"
-            )
-
-        if ((packet[0] >> 4) & 0x0F) == 3:
-            topic, publish_payload = extract_publish_payload(packet)
-            if topic is not None:
-                count = SEEN_MQTT_TOPICS.get(topic, 0) + 1
-                SEEN_MQTT_TOPICS[topic] = count
-                if LOG_MQTT_TOPICS:
-                    log_kv("[MQTT TOPIC]", topic=topic, seen_count=count, payload_len=len(publish_payload or b""))
-            if LOG_PACKETS and topic is not None:
-                log(f"[MQTT PUBLISH] topic={topic} payload_len={len(publish_payload or b'')}")
-            if publish_payload and LOG_MQTT_PAYLOAD_PREVIEW:
-                log_payload_preview("[MQTT PAYLOAD]", publish_payload, topic=topic)
-            if publish_payload:
-                record_modbus_response(publish_payload)
-                SolarParser.parse_payload(publish_payload, source_topic=topic)
+def handle_proxy_dtu_publish(topic: str, publish_payload: bytes) -> None:
+    """Process MQTT PUBLISH packets arriving from the transparent MITM proxy."""
+    count = SEEN_MQTT_TOPICS.get(topic, 0) + 1
+    SEEN_MQTT_TOPICS[topic] = count
+    if LOG_MQTT_TOPICS:
+        log_kv("[MQTT TOPIC]", topic=topic, seen_count=count, payload_len=len(publish_payload))
+    if LOG_PACKETS:
+        log(f"[MQTT PUBLISH] topic={topic} payload_len={len(publish_payload)}")
+    if publish_payload and LOG_MQTT_PAYLOAD_PREVIEW:
+        log_payload_preview("[MQTT PAYLOAD]", publish_payload, topic=topic)
+    if publish_payload:
+        record_modbus_response(publish_payload)
+        SolarParser.parse_payload(publish_payload, source_topic=topic)
 
 
-
-def handle_cloud_tcp_packet(pkt) -> None:
-    """Log cloud-originated MQTT packets without treating them as HA telemetry.
-
-    The bridge is deliberately passive: this only makes the RPC request that
-    precedes a dongle reply observable during diagnostics.  It must never feed
-    cloud packets into ``SolarParser`` or publish them to Home Assistant.
-    """
-    if Raw not in pkt:
-        return
-
-    payload = bytes(pkt[Raw].load)
-    if not payload:
-        return
-
-    flow_key = (pkt[IP].src, int(pkt[TCP].sport), pkt[IP].dst, int(pkt[TCP].dport))
-    seq = int(pkt[TCP].seq)
-    packets = append_stream_data(flow_key, seq, payload)
-
-    for packet in packets:
-        if LOG_VERBOSE:
-            ptype = mqtt_type_name(packet[0])
-            log(
-                f"[MQTT CLOUD PACKET] {pkt[IP].src}:{int(pkt[TCP].sport)} -> "
-                f"{pkt[IP].dst}:{int(pkt[TCP].dport)} type={ptype} len={len(packet)} "
-                f"first16={packet[:16].hex()}"
-            )
-
-        if ((packet[0] >> 4) & 0x0F) == 3:
-            topic, publish_payload = extract_publish_payload(packet)
-            if LOG_VERBOSE and topic is not None:
-                log(f"[MQTT CLOUD PUBLISH] topic={topic} payload_len={len(publish_payload or b'')}")
-            if publish_payload and LOG_MQTT_PAYLOAD_PREVIEW:
-                log_payload_preview("[MQTT CLOUD PAYLOAD]", publish_payload, topic=topic)
-            if publish_payload:
-                record_modbus_request(publish_payload)
+def handle_proxy_cloud_publish(topic: str, publish_payload: bytes) -> None:
+    if LOG_VERBOSE:
+        log(f"[MQTT CLOUD PUBLISH] topic={topic} payload_len={len(publish_payload)}")
+    if publish_payload and LOG_MQTT_PAYLOAD_PREVIEW:
+        log_payload_preview("[MQTT CLOUD PAYLOAD]", publish_payload, topic=topic)
+    if publish_payload:
+        record_modbus_request(publish_payload)
 
 
 def packet_callback(pkt) -> None:
@@ -746,8 +577,6 @@ def packet_callback(pkt) -> None:
     src_ip = pkt[IP].src
     dst_ip = pkt[IP].dst
 
-    # Frames we re-emitted ourselves carry our MAC but the inverter's IP. Recognising
-    # them keeps the learned-MAC sets honest and prevents a forwarding loop.
     own_mac = resolve_own_mac()
     if own_mac and src_mac == own_mac:
         return
@@ -766,37 +595,19 @@ def packet_callback(pkt) -> None:
         if INV_MAC and src_mac != INV_MAC:
             return
 
-        # Recorded only after the identity guard. Doing it before meant every
-        # rejected frame still polluted the set the health line reports.
         if src_mac:
             KNOWN_INVERTER_MACS.add(src_mac)
 
         if TCP in pkt and dst_ip == TARGET_HOST and int(pkt[TCP].dport) == TARGET_PORT:
-            try:
-                handle_inverter_tcp_packet(pkt)
-            except Exception as exc:
-                log(f"[TCP PARSE ERROR] {exc}", level="error")
-
-            if AUTO_INTERCEPT and RTR_MAC:
-                try:
-                    fwd_pkt = Ether(dst=RTR_MAC) / pkt[IP]
-                    send_layer2(fwd_pkt, SNIFF_IFACE)
-                except Exception as exc:
-                    log(f"[FWD ERROR] inverter->router {exc}", level="error")
+            # Handled by iptables REDIRECT -> transparent MQTT MITM proxy
             return
 
-        # Everything else the inverter sends -- DNS, NTP, ICMP, any secondary
-        # endpoint. ARP interception made us its gateway for all of it, but only
-        # broker traffic was ever relayed, so the rest was silently blackholed.
         proto = "TCP" if TCP in pkt else ("UDP" if UDP in pkt else "OTHER")
         port = int(pkt[TCP].dport) if TCP in pkt else (int(pkt[UDP].dport) if UDP in pkt else 0)
         bucket = f"{proto}:{port}" if port else proto
         DROPPED_NON_TARGET[bucket] = DROPPED_NON_TARGET.get(bucket, 0) + 1
 
         if FORWARD_ALL_INVERTER_TRAFFIC and AUTO_INTERCEPT and RTR_MAC:
-            # Only frames addressed to us at layer 2 were actually routed here.
-            # Without this guard the inverter's broadcast and multicast traffic gets
-            # re-emitted, duplicating what the real router already received.
             if own_mac and norm_mac(pkt[Ether].dst) == own_mac:
                 try:
                     send_layer2(Ether(dst=RTR_MAC) / pkt[IP], SNIFF_IFACE)
@@ -812,42 +623,20 @@ def packet_callback(pkt) -> None:
         if src_mac:
             KNOWN_ROUTER_MACS.add(src_mac)
 
-        if TCP in pkt and src_ip == TARGET_HOST and int(pkt[TCP].sport) == TARGET_PORT:
-            try:
-                handle_cloud_tcp_packet(pkt)
-            except Exception as exc:
-                log(f"[CLOUD TCP PARSE ERROR] {exc}", level="error")
-
-        if AUTO_INTERCEPT and INV_MAC:
-            try:
-                fwd_pkt = Ether(dst=INV_MAC) / pkt[IP]
-                send_layer2(fwd_pkt, SNIFF_IFACE)
-            except Exception as exc:
-                log(f"[FWD ERROR] router->inverter {exc}", level="error")
-
 
 PROCESS_START_TS = time.time()
 _AVAILABILITY_ONLINE = True
 
 
 def telemetry_is_fresh(now: Optional[float] = None) -> bool:
-    """Whether a decoded reading has arrived recently enough to trust the sensors.
-
-    Deliberately keyed on parsed telemetry rather than LAST_PACKET_TS, which is set
-    for any packet matching the capture filter -- bare ACKs included -- and so stays
-    fresh long after the cloud stream has stopped carrying data.
-    """
     now = now if now is not None else time.time()
     last = _state.LAST_TELEMETRY_TS
     if not last:
-        # Startup grace: do not mark 200 entities unavailable for three minutes
-        # every time the add-on restarts.
         return (now - PROCESS_START_TS) < TELEMETRY_TIMEOUT_SEC
     return (now - last) < TELEMETRY_TIMEOUT_SEC
 
 
 def availability_watchdog_tick(now: Optional[float] = None) -> Optional[bool]:
-    """Publish availability when it changes. Returns the new state, or None."""
     global _AVAILABILITY_ONLINE
     fresh = telemetry_is_fresh(now)
     if fresh == _AVAILABILITY_ONLINE:
@@ -866,8 +655,6 @@ def availability_watchdog_tick(now: Optional[float] = None) -> Optional[bool]:
 def health_logger() -> None:
     ticks = 0
     while _state.RUNNING:
-        # Ten seconds so availability reacts promptly; the health line still prints
-        # every 30 so log volume is unchanged.
         time.sleep(10)
         try:
             availability_watchdog_tick()
@@ -894,17 +681,6 @@ def health_logger() -> None:
 
 
 def restore_arp() -> None:
-    """Undo the ARP poisoning so the inverter goes straight back to the real gateway.
-
-    The spoofer only ever emits poisoning replies, so stopping the add-on used to
-    leave both caches wrong until they aged out -- minutes during which the inverter
-    could not reach the cloud at all. Note hwsrc is set explicitly here: the poisoning
-    replies omit it precisely so scapy fills in our own MAC, and the corrective ones
-    must not.
-
-    Runs inside a signal handler, so it is hard-bounded at about a second and every
-    failure is swallowed -- it must never block the MQTT teardown that follows.
-    """
     if not (AUTO_INTERCEPT and INV_MAC and RTR_MAC):
         return
     try:
@@ -939,6 +715,7 @@ def shutdown(*_args) -> None:
     except Exception:
         pass
 
+    disable_iptables_redirect(INVERTER_IP, TARGET_HOST, TARGET_PORT, PROXY_LISTEN_PORT)
     restore_arp()
 
     try:
@@ -954,13 +731,6 @@ def shutdown(*_args) -> None:
 
 
 def log_startup_configuration() -> None:
-    """Print the effective configuration.
-
-    A module-level function rather than inline in __main__, so a test can
-    execute it. This block previously used a private helper that
-    `from .config import *` does not export, and the resulting NameError was
-    unreachable by any test because nothing ran the __main__ body.
-    """
     log(f"--- Siseli Inverter Bridge {VERSION} ---")
     log(f"[Config] INVERTER_IP={INVERTER_IP} ROUTER_IP={ROUTER_IP}")
     log(f"[Config] TARGET={TARGET_HOST}:{TARGET_PORT} MQTT={MQTT_HOST}:{MQTT_PORT}")
@@ -974,9 +744,6 @@ def log_startup_configuration() -> None:
 
 
 def install_signal_handlers() -> None:
-    """Called from __main__ only. At module scope this would hijack the signal
-    handlers of any process that merely imports core (e.g. the test runner), and
-    raises ValueError when imported off the main thread."""
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
 
@@ -1003,6 +770,15 @@ if __name__ == "__main__":
         INV_MAC = norm_mac(INVERTER_MAC_CFG)
         RTR_MAC = norm_mac(ROUTER_MAC_CFG)
         log("[ARP] AUTO_INTERCEPT disabled; relying on existing network redirection")
+
+    enable_iptables_redirect(INVERTER_IP, TARGET_HOST, TARGET_PORT, PROXY_LISTEN_PORT)
+    start_mqtt_proxy(
+        cloud_host=TARGET_HOST,
+        cloud_port=TARGET_PORT,
+        listen_port=PROXY_LISTEN_PORT,
+        on_dtu_publish=handle_proxy_dtu_publish,
+        on_cloud_publish=handle_proxy_cloud_publish,
+    )
 
     threading.Thread(target=health_logger, daemon=True).start()
 
