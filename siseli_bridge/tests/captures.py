@@ -2,13 +2,17 @@
 
 Naming contract, enforced by review:
 
-  BLOCK_*   Verbatim bytes from a real device. Reconstructed from the ``hex_preview``
-            field of a ``[BLOCK RAW]`` debug line, so the framing is exact: a leading
-            ``(`` and a trailing ``\\r``, with no closing paren. Golden value
-            assertions MAY use these.
-  SYNTH_*   Hand-constructed. For structural and edge-case tests ONLY -- never for
-            value-parity assertions, because a hand-built block proves nothing about
-            what a device actually emits.
+  BLOCK_*        Verbatim bytes from a real device. Reconstructed from the ``hex_preview``
+                 field of a ``[BLOCK RAW]`` debug line, so the framing is exact: a leading
+                 ``(`` and a trailing ``\r``, with no closing paren. Golden value
+                 assertions MAY use these.
+  MODBUS_BLOCK_* Verbatim raw binary Modbus FC03 frames from a real device, reconstructed
+                 from the ``hex_preview`` field of a ``[BLOCK RAW]`` debug line. Name
+                 records the block key. Every frame's CRC16 MUST be independently
+                 verified before landing here. Golden word assertions MAY use these.
+  SYNTH_*        Hand-constructed. For structural and edge-case tests ONLY -- never for
+                 value-parity assertions, because a hand-built block proves nothing about
+                 what a device actually emits.
 
 To add a capture: ask the reporter for ``LOG_LEVEL: debug`` output, take the
 ``hex_preview`` from the ``[BLOCK RAW]`` line, decode it, and paste it verbatim under
@@ -170,3 +174,55 @@ SYNTH_WDRR_RELAY_OPEN = b"(232.7 49.9 280 170 65 40 +00000 0 01000 11+00000\r"
 # "230"), an inverter reporting a real BMS fault word (every capture so far reads
 # the all-clear 1001100000000000), and a single-inverter non-parallel install.
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Device C -- PowMr POW-HVM4.2K-24V-E, RWB1-04 dongle (BLE name SSL_*),
+# firmware U1 11 40 (matches balbeska26 BLE doc). Captured 2026-12-28
+# 22:21:26 (+08:00 device ts) via ARP-intercepted MQTT (dev_prop_post).
+# This device publishes RAW BINARY Modbus FC03 responses inside the same
+# dev_prop_post "ct" array -- NOT ASCII. So it gets its own prefix:
+#   MODBUS_BLOCK_*  Verbatim bytes, reconstructed from the [BLOCK RAW]
+#                   hex_preview field. All five CRCs independently verified.
+# Register map cross-verified against the official PowMr app AND the
+# balbeska26 BLE reference map (POW-HVM4.2K-24V-E): all overlapping
+# registers agree. See docs/powmr-lcd-programs.md and modbus_blocks.py.
+# ---------------------------------------------------------------------------
+
+MODBUS_BLOCK_PS4Z = bytes.fromhex(
+    "05032a0400b108f401000000002100000001000000b108f4017a016301090009000000dc008d2c0000010068108dad"
+)
+MODBUS_BLOCK_HIG6 = bytes.fromhex("05031068106810e6001200f000e600f40112002108")
+MODBUS_BLOCK_SGX0 = bytes.fromhex(
+    "05033a020003000000000000002800e6000200f0000e011a010e01c80024013c0078001e00600500000a0000000e000000000001000000000000000000e66a"
+)
+MODBUS_BLOCK_YOMY = bytes.fromhex(
+    "050328000000000000000000000000000000000000000000000000000000000000000000000000000000006cdd"
+)
+MODBUS_BLOCK_ZSUI = bytes.fromhex("0503026005a187")
+
+CAPTURE_MODBUS = {
+    "PS4Z": MODBUS_BLOCK_PS4Z,
+    "hIg6": MODBUS_BLOCK_HIG6,
+    "Sgx0": MODBUS_BLOCK_SGX0,
+    "yoMY": MODBUS_BLOCK_YOMY,
+    "zsui": MODBUS_BLOCK_ZSUI,
+}
+
+# Golden words (little-endian), CRC-verified -- these are DATA, not guesses.
+# Sensor labels live in modbus_blocks.REGISTER_SPECS; labels remain there.
+EXPECTED_MODBUS_WORDS = {
+    "PS4Z": [4, 2225, 500, 0, 0, 33, 0, 1, 0, 2225, 500, 378, 355, 9, 9, 0, 220, 11405, 0, 1, 4200],
+    "hIg6": [4200, 4200, 230, 18, 240, 230, 500, 18],
+    "Sgx0": [2, 3, 0, 0, 0, 40, 230, 2, 240, 270, 282, 270, 200, 292, 60, 120, 30, 1376, 0, 10, 0, 14, 0, 0, 1, 0, 0, 0, 0],
+    "yoMY": [0] * 20,
+    "zsui": [1376],
+}
+
+# Open items for Device C (verified against the app 2026-12-28):
+#   - 4508 read 1 A with no battery connected while the app showed 0 A --
+#     unmapped in REGISTER_SPECS until re-verified on a live battery session.
+#   - 4537 = 3: the BLE map says "MKS"; the app displays the raw number 3.
+#     If the LCD shows a different label, revisit P01_ENUM.
+#   - 4517 reclassified from "DC-DC temperature" to the dual-output turn-off
+#     voltage setting (static across load, matches app). BLE doc section 3.1
+#     needs the same correction upstream.

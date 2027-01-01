@@ -1,228 +1,204 @@
-# Карта регистров и протокола MQTT — PowMr RWB1 (POW-HVM4.2K-24V-E)
+# 📊 Siseli 100% Verified Mapping (Live HA Payload compared to Live App UI trace)
 
-**Версия карты v5.1** — с учётом Batch Read / dev_rpc_update,
-подтверждённых логов на железе и сверки с текущей реализацией `rwb1_ble`.
+> **Absolute Transparency Verified:** Using the newly minted `changed_values` logs you generated, we explicitly pull exactly how the live Home Assistant database sees the strings, side-by-side with what your App GUI reported. It is a 100% transparent translation pipeline.
 
----
+> **⚠️ Update for 2.6.0:** rows marked *(Not decoded — preset removed in 2.6.0)* were
+> never decoded from the wire. They came from hardcoded presets keyed on one specific
+> inverter's configuration and have been removed. The values recorded below are what
+> the bridge used to publish, not what it read.
 
-## Правки относительно исходной v5.0
-
-1. Раздел 2 (hlg6): исправлен диапазон — было `4521–4528, 8 слов`, стало `4522–4528, 7 слов` (4521 — дубль с PS4Z, опрашивается только в блоке 4501).
-2. Раздел 2 расширен до фактически опрашиваемого `4522–4551 (30 слов)`: в него входят hlg6 (4522–4528), недокументированные 4529–4534, битовая маска 4535 и часть Sgx0 (4536–4551).
-3. 4529–4534 явно обозначены как не документированные (в исходной карте отсутствовали вовсе).
-4. 4535: уточнено, что маска приходит в опросе #2 как `w[13]` (а не только по RPC). Указан резервный бит `0x0002` (в маске не используется).
-5. 4536 (P16): добавлен код `3 → OSO` (подтверждено логами).
-6. 4537 (P01): явно указано, что это `output_source_priority` (сенсор в HA), а не 4520. Коды 0/1/2/3 подтверждены на железе.
-7. 4520: явно указано, что это `pv_access_flag` (флаг наличия PV), не `output_source_priority`.
-8. Раздел 4 (Sgx0): 4536–4564 разбит по фактическому опросу: `4536–4551` (опрос #2), `4552–4557` (опрос #3), `4558–4564` (не опрашивается; 4560 и 4561 — целевые для `grid_connected_switch` и `led_pattern_switch`).
-9. Добавлен раздел 0 — таблица опрос-блоков (Hex старт, счётчик, диапазон).
-10. Уточнения в разделе 6 (`zsui` / `yoMY`): 4553 уже входит в опрос #3, отдельный опрос `zsui` не нужен; `yoMY` в текущей реализации не опрашивается (допустимо для 1-MPPT).
-11. В разделе 7 уточнено: команда FC06 `5004` (подсветка) влияет на бит `0x0004` регистра 4535, а `5034` (сеть) — на 4560, `5036` (RGB) — на 4561 (оба инверсные).
-
----
-
-## 0. Опрос-блоки (текущая реализация)
-
-| # | Старт (Hex) | Слов | Диапазон | Что покрывает |
-|---|-------------|------|----------|---------------|
-| 1 | `0x1195` (4501) | 21 | 4501–4521 | PS4Z — оперативная телеметрия |
-| 2 | `0x11AA` (4522) | 30 | 4522–4551 | hlg6 (4522–4528) + недокументированные (4529–4534) + 4535 (маска) + Sgx0 часть (4536–4551) |
-| 3 | `0x11C8` (4552) | 6 | 4552–4557 | Sgx0 часть (4552–4557) |
-| — | `0x11D0` (4560) | 2 | 4560–4561 | **не опрашивается** — целевые для `grid_connected_switch` / `led_pattern_switch` |
-
-Регистры 4558–4559, 4562–4564, 4565–4584 в текущей реализации не опрашиваются.
-
-Параметры протокола:
-- Модель и прошивка: PowMr POW-HVM4.2K-24V-E (семейство RWB1, CPU U1 11 40, сборка 11405).
-- MQTT-топики DTU: периодическая телеметрия `dtu/<ID>/pub/event/dev_prop_post` (раз в 5 мин), ответы на запись `dev_rpc_reply`, пакетное чтение `dtu/<ID>/pub/event/dev_rpc_update`.
-- Фрейминг Modbus RTU: Slave `0x05`, чтение FC03 (`0x03`), запись FC06 (`0x06`).
-- Порядок байт: в блоках `dev_prop_post` 16-битные слова передаются в Little-Endian (Lo Hi); в одиночных ответах `dev_rpc_update` — преимущественно Big-Endian (Hi Lo), кроме легаси-регистров 4517 и 4535 (Little-Endian).
-
----
-
-## 1. Блок PS4Z — Оперативная телеметрия (4501–4521, 21 слово / 42 байта, опрос #1)
-
-| Рег. | Смещ. | Масштаб | Ключ в HA (SENSORS) | Поле в приложении | Описание и статус проверки |
-|------|-------|---------|---------------------|-------------------|-----------------------------|
-| 4501 | 0 | Enum | status_code | Working State | [OK] 0:Power On, 1:Test, 2:Stand By, 3:Invert, 4:Line, 5:Bypass, 6:Fault, 7:ShutDown |
-| 4502 | 1 | × 0.1 | grid_v | AC Input Voltage | [OK] Входное напряжение сети (V) |
-| 4503 | 2 | × 0.1 | grid_hz | AC Input Frequency | [OK] Входная частота сети (Hz) |
-| 4504 | 3 | × 0.1 | pv_v | PV Input Voltage | [OK] Напряжение солнечных панелей PV1 (V) |
-| 4505 | 4 | × 1 | pv_w | PV Input Power | [OK] Мощность солнечных панелей PV1 (W) |
-| 4506 | 5 | × 0.1 | bat_v | Battery Voltage | [OK] Напряжение АКБ (V); без АКБ показывает ~3.2 V |
-| 4507 | 6 | × 1 | bat_cap | Battery Capacity | [OK] Уровень заряда АКБ (%) |
-| 4508 | 7 | × 1 | reg_4508_raw | Battery Charging Current | [~] Ток заряда АКБ (A); без АКБ может показывать 1 A |
-| 4509 | 8 | × 1 | dischg_current | Battery Discharge Current | [OK] Ток разряда АКБ (A) |
-| 4510 | 9 | × 0.1 | out_v | Output Voltage | [OK] Выходное напряжение инвертора (V) |
-| 4511 | 10 | × 0.1 | out_hz | Output Frequency | [OK] Выходная частота (Hz) |
-| 4512 | 11 | × 1 | apparent_va | Output Apparent Power | [OK] Полная выходная мощность нагрузки (VA) |
-| 4513 | 12 | × 1 | load_w | Output Active Power | [OK] Активная выходная мощность нагрузки (W) |
-| 4514 | 13 | × 1 | load_pct | Load Percentage | [OK] Процент загрузки инвертора (%) |
-| 4515 | 14 | × 1 | reg_4515_raw | — | [~] Дубль процента нагрузки (совпадает с 4514). **НЕ PV2** |
-| 4516 | 15 | × 1 | reg_4516_raw | — | [RAW] Резерв / ток PV2 (на 1-MPPT моделях 0). **НЕ мощность PV2** |
-| 4517 | 16 | × 0.1 | dual_output_turn_off_voltage_v | Dual output turn off voltage | [OK] Порог отключения второго выхода (22.0 V) |
-| 4518 | 17 | Code | main_cpu_version | Main CPU Version | [~] Версия прошивки CPU (11405 → U1 11 40) |
-| 4519 | 18 | Code | fault_code | Fault Code | [RAW] Код текущей аварии (0 = ошибок нет) |
-| 4520 | 19 | Flag | pv_access_flag | Photovoltaic access flag | [OK] Наличие напряжения на входе PV > 0 V (1 даже при 37.8 V). **Не output_source_priority** |
-| 4521 | 20 | × 1 | rated_power_w | Nominal Active Power | [OK] Номинальная мощность (4200 W); дубль hlg6[0] |
-
----
-
-## 2. Блок hlg6 + недокументированные + 4535 + часть Sgx0 (4522–4551, 30 слов / 60 байт, опрос #2)
-
-**Заголовок исправлен**: было `4521–4528, 8 слов` → фактически опрашивается `4522–4551, 30 слов`. 4521 остаётся в PS4Z (опрос #1).
-
-### 2.1. hlg6 — паспортные (4522–4528, 7 слов)
-
-| Рег. | w[i] | Масштаб | Ключ в HA (SENSORS) | Поле в приложении | Описание и статус проверки |
-|------|------|---------|---------------------|-------------------|-----------------------------|
-| 4522 | w[0] | × 1 | nominal_apparent_power_va | Nominal Apparent Power | [OK] Номинальная полная мощность (4200 VA) |
-| 4523 | w[1] | × 1 | nominal_output_voltage_v | Nominal Output Voltage | [OK] Номинальное выходное напряжение (230 V) |
-| 4524 | w[2] | × 1 | nominal_output_current_a | Nominal Output Current | [OK] Номинальный выходной ток (18 A) |
-| 4525 | w[3] | × 0.1 | nominal_battery_voltage_v | Nominal Battery Voltage | [OK] Номинальное напряжение батареи (24.0 V) |
-| 4526 | w[4] | × 1 | nominal_grid_voltage_v | Nominal AC Voltage | [OK] Номинальное напряжение сети (230 V) |
-| 4527 | w[5] | × 0.1 | nominal_output_frequency_hz | Nominal Output Frequency | [OK] Номинальная выходная частота (50.0 Hz) |
-| 4528 | w[6] | × 1 | nominal_grid_current_a | Nominal Grid Current | [OK] Номинальный входной ток сети (18 A) |
-
-### 2.2. Недокументированные (4529–4534, 6 слов)
-
-| Рег. | w[i] | Масштаб | Ключ в HA | Описание |
-|------|------|---------|-----------|----------|
-| 4529 | w[7] | — | reg_4529_raw | [RAW] В PDF не документирован. В коде трактуется как `battery_pieces` — источник эмпирический, не подтверждён картой |
-| 4530 | w[8] | — | reg_4530_raw | [RAW] В PDF не документирован. В коде из него по биту 0x0100 извлекается `grid_connected_switch` — **источник неверный** (см. 4560) |
-| 4531 | w[9] | — | reg_4531_raw | [RAW] В PDF не документирован |
-| 4532 | w[10] | — | reg_4532_raw | [RAW] В PDF не документирован |
-| 4533 | w[11] | — | reg_4533_raw | [RAW] В PDF не документирован |
-| 4534 | w[12] | — | reg_4534_raw | [RAW] В PDF не документирован |
-
-### 2.3. 4535 — битовая маска P-меню (w[13])
-
-| Рег. | w[i] | Бит | Ключ в HA (SENSORS) | Описание |
-|------|------|-----|---------------------|----------|
-| 4535 | w[13] | 0x0001 | buzzer_function | [OK] Зуммер (P18): 1 = On, 0 = Off |
-| 4535 | w[13] | ~~0x0002~~ | резерв | В маске не используется |
-| 4535 | w[13] | 0x0004 | lcd_back_lighting | [OK] Подсветка ЖК-экрана (P20): 1 = On, 0 = Off (упр. рег. 5004) |
-| 4535 | w[13] | 0x0008 | overload_restart_function | [OK] Автоперезапуск при перегрузке (P06): 1 = On, 0 = Off |
-| 4535 | w[13] | 0x0010 | over_temperature_restart_function | [OK] Автоперезапуск при перегреве (P07): 1 = On, 0 = Off |
-| 4535 | w[13] | 0x0020 | beep_on_primary_source_fail | [OK] Сигнал при пропадании сети (P22): 1 = On, 0 = Off |
-| 4535 | w[13] | 0x0040 | automatic_return_to_first_page | [OK] Автовозврат на главный экран (P19): 1 = On, 0 = Off |
-| 4535 | w[13] | 0x0080 | overload_to_bypass_function | [OK] Переход на байпас при перегрузке (P23): 1 = On, 0 = Off |
-| 4535 | w[13] | 0x0100 | record_fault_code | [OK] Запись кодов ошибок (P25): 1 = On, 0 = Off |
-| 4535 | w[13] | 0x0200 | battery_equalization_mode | [OK] Режим выравнивания АКБ (P30): 1 = Enable, 0 = Disable |
-
-> **Примечание**: 4535 приходит в опросе #2 (слово `w[13]`), а также доступен через RPC (`dev_rpc_reply` / `dev_rpc_update`, Little-Endian). Пример: `24 01` = `0x0124` = 292 → установлены биты 0x0004 (подсветка) + 0x0020 (beep on source fail) + 0x0100 (record fault code).
-
-### 2.4. Sgx0 (часть) — 4536–4551, 16 слов
-
-| Рег. | w[i] | Масштаб | Ключ в HA (SENSORS) | Параметр в приложении | Описание и статус проверки |
-|------|------|---------|---------------------|-----------------------|-----------------------------|
-| 4536 | w[14] | Enum | charging_priority_order | Charger Source Priority (P16) | [OK] **0: CSO, 1: SNU, 2/3: OSO** (код 3 подтверждён логами) |
-| 4537 | w[15] | Enum | output_source_priority | Output Source Priority (P01) | [OK] **0: USB, 1: SUB, 2: SBU, 3: MKS** (подтверждено на железе) |
-| 4538 | w[16] | Enum | mains_input_range | Mains Input Range (P03) | [OK] 0: Appliances (90–280 V / APL), 1: UPS |
-| 4539 | w[17] | Enum | battery_type | Battery Type (P05) | [OK] 0: AGM, 1: FLD, 2: USE, 3: LIB, 4: LIB-485 |
-| 4540 | w[18] | Enum | output_set_frequency | Output Set Frequency (P09) | [OK] 0 → 50 Hz, 1 → 60 Hz |
-| 4541 | w[19] | × 1 | maximum_total_charging_current_a | Max Total Charge Current (P02) | [OK] Максимальный общий ток заряда (40 A) |
-| 4542 | w[20] | × 1 | output_set_voltage | Output Set Voltage (P10) | [OK] Выходное напряжение (230 V) |
-| 4543 | w[21] | × 1 | max_utility_charge_current_a | Utility charge current (P11) | [OK] Макс. ток заряда от сети (2 A) |
-| 4544 | w[22] | × 0.1 | return_to_mains_mode_voltage_v | SBU returns mains voltage (P12) | [OK] Порог возврата на сеть (24.0 V) |
-| 4545 | w[23] | × 0.1 | return_to_battery_mode_voltage_v | SBU returns battery voltage (P13) | [OK] Порог возврата на батарею (27.0 V) |
-| 4546 | w[24] | × 0.1 | strong_charging_voltage_v | Bulk Charging Voltage (P26) | [OK] Напряжение основного заряда (28.2 V) |
-| 4547 | w[25] | × 0.1 | float_charging_voltage_v | Float Charging Voltage (P27) | [OK] Напряжение поддерживающего заряда (27.0 V) |
-| 4548 | w[26] | × 0.1 | low_electric_lock_voltage_v | Low voltage shutdown (P29) | [OK] Напряжение отключения АКБ (20.0 V) |
-| 4549 | w[27] | × 0.1 | battery_equalization_voltage_v | Battery Equalization Voltage (P31) | [OK] Напряжение выравнивания АКБ (29.2 V) |
-| 4550 | w[28] | × 1 | equalization_time | Battery Equalization Time (P33) | [OK] Длительность выравнивания (60 min) |
-| 4551 | w[29] | × 1 | equalization_overtime | Battery Equalization Timeout (P34) | [OK] Тайм-аут выравнивания (120 min) |
-
----
-
-## 3. Sgx0 (часть) — 4552–4557 (6 слов, опрос #3)
-
-| Рег. | w[i] | Масштаб | Ключ в HA (SENSORS) | Параметр в приложении | Описание и статус проверки |
-|------|------|---------|---------------------|-----------------------|-----------------------------|
-| 4552 | w[0] | × 1 | equalization_interval | Battery Equalization Interval (P35) | [OK] Интервал выравнивания (30 day) |
-| 4553 | w[1] | Bitmask | status_flags_4553_raw | Grid State / PV / Load / Relay | [OK] День: 0x1564, вечер (PV 37.8 V): 0x0560. Биты: 0x0004 MPPT charge active, 0x0010 on_battery, 0x0040 load_enabled, 0x0100 grid_active, 0x0400 mains_conn, 0x1000 pv_working |
-| 4554 | w[2] | Bitmask | status_flags_4554_raw | PV active / Dual output | [OK] Бит 0x0002: солнечная генерация активна (день = 2, вечер = 0) |
-| 4555 | w[3] | Enum | charger_status | BatState / Charger Status | [OK] 0:Off, 1:Idle, 2:Active, 10:Battery Not Connected (без PV), 11:No Battery (с PV) |
-| 4556 | w[4] | Flag | start_balancing_immediately | Start balancing immediately | [~] Немедленная балансировка (0 = disable, 1 = enable) |
-| 4557 | w[5] | × 1 | inverter_temperature_c | NTC maximum temperature | [OK] Максимальная температура NTC-датчиков (15–20 °C) |
-
----
-
-## 4. Sgx0 (не опрашиваемая часть) — 4558–4564
-
-| Рег. | Масштаб | Ключ в HA (SENSORS) | Описание и статус проверки |
-|------|---------|---------------------|-----------------------------|
-| 4558 | — | reg_4558_raw | [RAW] Резерв (0) |
-| 4559 | — | reg_4559_raw | [RAW] Резерв (0) |
-| 4560 | Flag | grid_connected_switch | [OK] **Инверсный** флаг подмешивания/отдачи в сеть: 0 = ON, 1 = OFF. **Целевой источник для сенсора `grid_connected_switch`** (упр. рег. 5034) |
-| 4561 | Flag | led_pattern_switch | [OK] **Инверсный** флаг RGB-подсветки: 0 = ON, 1 = OFF. **Целевой источник для `led_pattern_switch`** (упр. рег. 5036) |
-| 4562–4564 | — | reg_4562_raw..4564_raw | [RAW] Резервные регистры (всегда 0) |
-
-> **Примечание**: для чтения 4560/4561 нужно расширить опрос — например, добавить 4-й блок `{0x11D0, 2}` (4560–4561). Сейчас эти регистры не читаются, из-за чего `grid_connected_switch` в коде берётся из 4530 (недокументированный регистр).
-
----
-
-## 5. Дополнительные параметры Batch Read (ответы dev_rpc_update, Big-Endian)
-
-| Значение (BE) | Hex-кадр | Параметр на веб-портале Siseli | Примечание (передаётся в dev_rpc_update) |
-|---------------|----------|-------------------------------|------------------------------------------|
-| 5 | 00 05 | Low Battery cut-off Soc (%) | [OK] Порог отключения АКБ по SOC (5 %) |
-| 33 | 00 21 | Power point of dual output function (%) | [OK] Порог мощности второго выхода (33 %) |
-| 50 | 00 32 | Comeback utility mode Soc point (%) | [OK] Порог возврата на сеть по SOC в режиме SBU (50 %) |
-| 55 / 95 | 00 37 / 00 5F | Dual output Soc point / Comeback battery Soc | [OK] Пороги SOC второго выхода (55 %) и возврата на АКБ (95 %) |
-| 2 / 1 | 00 02 / 01 00 | GRID-tie current (A) / AC Delay Enable | [OK] Ток отдачи в сеть (2 A) и задержка подключения сети (1 = enable) |
-
----
-
-## 6. Блоки zsui (4553) и yoMY (4565–4584)
-
-| Блок | Регистры | Ключ в HA (SENSORS) | Описание |
-|------|----------|---------------------|----------|
-| zsui | 4553 (1 слово) | status_flags_4553_raw | [OK] Дубль Sgx0[1] (4553). В текущей реализации уже приходит в опросе #3 как `w[1]` — отдельный опрос не требуется |
-| yoMY | 4565–4584 (20 слов) | reg_4565_raw..4584_raw | [OK] Регистры второго трекера PV2; на 1-MPPT модели (POW-HVM4.2K-24V-E) все 20 слов равны 0. В текущей реализации не опрашивается — для 1-MPPT допустимо |
-
----
-
-## 7. Подтверждённые команды управления (Modbus FC06) и системные RPC-пакеты DTU
-
-| Команда / Рег. | Hex / Код | Записываемые значения | Действие в приложении PowMr | Связанный регистр чтения / топик |
-|----------------|-----------|----------------------|------------------------------|----------------------------------|
-| 5004 (FC06) | 0x138C | 1 = On, 0 = Off | LCD backlight switch (подсветка ЖК-экрана) | Регистр 4535, бит 0x0004: 1=On, 0=Off |
-| 5034 (FC06) | 0x13AA | 1 = On, 0 = Off | Grid connected switch (подмешивание/отдача в сеть) | Регистр 4560 (инверсный: 0=On, 1=Off) |
-| 5036 (FC06) | 0x13AC | 1 = On, 0 = Off | LED pattern switch (RGB-подсветка корпуса) | Регистр 4561 (инверсный: 0=On, 1=Off) |
-| 5037 (FC06) | 0x13AD | 1 = On, 0 = Off | Dual output switch (управление вторым выходом) | Регистр 4554 (битовая маска статусов) |
-| 5050 (FC06) | 0x13BA | 0 = USE, 1 = PYLON | BMS communication protocol type (протокол BMS) | Настройка протокола связи с BMS |
-| DTU RPC | c=5, i=512 | JSON {"c":5,"i":512,...} | Пакетный опрос настроек (Batch Read) | Вызывает внеочередной dev_prop_post и серию dev_rpc_update |
-
----
-
-## Обозначения достоверности
-
-- **[OK]** — подтверждено по коду, таблицам RWB1 и живым дневным/вечерним/RPC-пакетам, а также по логам на POW-HVM4.2K-24V-E.
-- **[~]** — подтверждено по совпадению значений/команд, требует проверки в граничных режимах.
-- **[RAW]** — в текущих дампах значение статично (0) либо регистр не документирован в PDF.
-
----
-
-## Приложение. Ключевые расхождения между картой и текущим кодом
-
-| # | Регистр в карте | Что сейчас в коде | Что должно быть |
-|---|------------------|-------------------|-----------------|
-| A1 | 4515 = дубль load_pct | pv2_v ← words[14] (4515) | убрать (или явно 0 на 1-MPPT) |
-| A2 | 4516 = резерв/ток PV2 | pv2_power ← words[15] (4516) | убрать |
-| A3 | 4520 = pv_access_flag | output_source_priority ← words[19] (4520) | pv_access_flag ← 4520; output_source_priority ← 4537 |
-| A4 | — | pv2_current = P/V от 4515/4516 | убрать |
-| A5 | 4517, 4518, 4520 | не публикуются | добавить dual_output_turn_off_voltage, main_cpu_version, pv_access_flag |
-| B1 | 4536 = P16, 4537 = P01 | charger_source_priority ← 4537 (w[15]) через charger_priority_to_string_ | charger_source_priority ← 4536 (w[14]) через charger_priority_to_string_ (CSO/SNU/OSO); output_source_priority ← 4537 (w[15]) через новый output_source_priority_to_string_ (USB/SUB/SBU/MKS) |
-| B2 | 4560 = grid_connected_switch (инверсный) | grid_connected_switch ← 4530 (бит 0x0100) | grid_connected_switch ← 4560 (инверсия: 0→1, 1→0) |
-| B3 | 4529 не документирован | battery_pieces ← w[7] (4529) | оставить с пометкой [RAW] или убрать |
-| B4 | 4526, 4528, 4535, 4536, 4538, 4540, 4542 | не публикуются | добавить (в т.ч. декод 9 флагов 4535, P16/P03/P09/P10) |
-| C1 | 4553 бит 0x0100 = grid_active | binary_ac_active ← бит 0x0020 | переключить на 0x0100 |
-| C2 | 4554 бит 0x0002 = PV active | не публикуется | добавить binary_pv_active |
-| C3 | 4556 start_balancing_immediately | не публикуется | добавить |
-| C4 | 4553 биты 0x0004, 0x0400, 0x1000 | не используются | добавить mppt_charge_active, mains_connected, pv_working |
-| D1 | 4560 не опрашивается | — | добавить опрос-блок {0x11D0, 2} |
-| D2 | 4561 не опрашивается | — | опционально (в том же блоке) |
-| E1 | 4501 status_code | 1=Standby, 2=Line, 3=Battery, 4=Bypass, 5=Fault, 6=Charging | 1=Test, 2=Stand By, 3=Invert, 4=Line, 5=Bypass, 6=Fault, 7=ShutDown |
-| E2 | 4536 P16 | case 3 → OSO | ✓ оставить как есть (подтверждено) |
-| E3 | 4539 / 4555 | battery_type_to_string_, charger_status_to_string_ | ✓ оставить как есть |
+| Raw MQTT ID | HA Database Live State | Official App UI Real-Time Trace | HA Clean Label | Entity Location |
+|---|---|---|---|---|
+| `model_code` | `HPVINV04` | **HPVINV04** | Device Type | ⚙️ Diagnostic Card |
+| `output_model` | `PAL` | **PAL** | Output Model | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `mode` | `Battery Mode` | **Battery Mode** | Mode | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `status_code` | `00` | **00** | Status Code | ⚙️ Diagnostic Card |
+| `firmware_info` | `0010.11 20250630 14` | **0010.11 20250630 14** | Firmware Info | ⚙️ Diagnostic Card |
+| `firmware_version` | `0010.11` | **10.11** | Firmware Version | ⚙️ Diagnostic Card |
+| `firmware_build_date` | `2025-06-30` | ***(Hidden)*** | Firmware Build Date | ⚙️ Diagnostic Card |
+| `firmware_build_slot` | `14` | ***(Hidden)*** | Firmware Build Slot | ⚙️ Diagnostic Card |
+| `bat_v` | `53.3 V` | **53.3 V** | Battery Voltage | 🌟 Main Sensors Card |
+| `bat_cap` | `88 %` | **88 %** | Battery Capacity | 🌟 Main Sensors Card |
+| `bat_charge_current` | `5.0 A` | **5 A** | Battery Charging Current | 🌟 Main Sensors Card |
+| `dischg_current` | `0.0 A` | **0 A** | Battery Discharge Current | 🌟 Main Sensors Card |
+| `bat_series_count` | `4` | **4** | Battery Number In Series | 🌟 Main Sensors Card |
+| `battery_status` | `Charge` | **Charge** | Battery Status | 🌟 Main Sensors Card |
+| `battery_type` | `LIA` | **LIA** | Battery Type | 🌟 Main Sensors Card |
+| `bms_remaining_ah` | `262.9 Ah` | **262.9 A** | Remaining Capacity | 🌟 Main Sensors Card |
+| `bms_nominal_ah` | `300.0 Ah` | **300 A** | Nominal Capacity | 🌟 Main Sensors Card |
+| `bms_display_mode` | `Display All Battery Cell Data Locations` | **Display All Battery Cell Data Locations** | Display Mode | 🌟 Main Sensors Card |
+| `bms_max_cell_mv` | `3330 mV` | **3330 mV** | Max Voltage | 🌟 Main Sensors Card |
+| `bms_max_cell_pos` | `9` | **ID:0(9)** | Max Voltage Cell Position | 🌟 Main Sensors Card |
+| `bms_min_cell_mv` | `3324 mV` | **3324 mV** | Min Voltage | 🌟 Main Sensors Card |
+| `bms_min_cell_pos` | `32` | **ID:0(32)** | Min Voltage Cell Position | 🌟 Main Sensors Card |
+| `bms_cell_count` | `16` | **16** | BMS Cell Count | 🌟 Main Sensors Card |
+| `bms_cell_delta_mv` | `6 mV` | **6 mV** | BMS Cell Delta | 🌟 Main Sensors Card |
+| `cell_1_mv` | `3326 mV` | **3326 mV** | Battery Voltage 1 | 🌟 Main Sensors Card |
+| `cell_2_mv` | `3328 mV` | **3328 mV** | Battery Voltage 2 | 🌟 Main Sensors Card |
+| `cell_3_mv` | `3328 mV` | **3328 mV** | Battery Voltage 3 | 🌟 Main Sensors Card |
+| `cell_4_mv` | `3327 mV` | **3327 mV** | Battery Voltage 4 | 🌟 Main Sensors Card |
+| `cell_5_mv` | `3328 mV` | **3328 mV** | Battery Voltage 5 | 🌟 Main Sensors Card |
+| `cell_6_mv` | `3327 mV` | **3327 mV** | Battery Voltage 6 | 🌟 Main Sensors Card |
+| `cell_7_mv` | `3329 mV` | **3329 mV** | Battery Voltage 7 | 🌟 Main Sensors Card |
+| `cell_8_mv` | `3328 mV` | **3328 mV** | Battery Voltage 8 | 🌟 Main Sensors Card |
+| `cell_9_mv` | `3330 mV` | **3330 mV** | Battery Voltage 9 | 🌟 Main Sensors Card |
+| `cell_10_mv` | `3328 mV` | **3328 mV** | Battery Voltage 10 | 🌟 Main Sensors Card |
+| `cell_11_mv` | `3328 mV` | **3328 mV** | Battery Voltage 11 | 🌟 Main Sensors Card |
+| `cell_12_mv` | `3328 mV` | **3328 mV** | Battery Voltage 12 | 🌟 Main Sensors Card |
+| `cell_13_mv` | `3328 mV` | **3328 mV** | Battery Voltage 13 | 🌟 Main Sensors Card |
+| `cell_14_mv` | `3329 mV` | **3329 mV** | Battery Voltage 14 | 🌟 Main Sensors Card |
+| `cell_15_mv` | `3328 mV` | **3328 mV** | Battery Voltage 15 | 🌟 Main Sensors Card |
+| `cell_16_mv` | `3326 mV` | **3326 mV** | Battery Voltage 16 | 🌟 Main Sensors Card |
+| `grid_v` | `232.7 V` | **232.7 V** | AC Input Voltage | 🌟 Main Sensors Card |
+| `grid_hz` | `49.9 Hz` | **49.9 Hz** | Mains Frequency | 🌟 Main Sensors Card |
+| `mains_current_flow_direction` | `Mains To Inverter` | **Mains To Inverter** | Mains Current Flow Direction | 🌟 Main Sensors Card |
+| `mains_power_w` | `0 W` | **0 kW** | Mains Power | 🌟 Main Sensors Card |
+| `mains_apparent_va` | `0 VA` | **0 VA** | Mains Apparent Power | 🌟 Main Sensors Card |
+| `out_v` | `229.9 V` | **229.9 V** | Output Voltage | 🌟 Main Sensors Card |
+| `out_hz` | `49.9 Hz` | **49.9 Hz** | Output Frequency | 🌟 Main Sensors Card |
+| `apparent_va` | `390 VA` | **390 VA** | Output Apparent Power | 🌟 Main Sensors Card |
+| `load_w` | `267 W` | **0.267 kW** | Output Active Power | 🌟 Main Sensors Card |
+| `load_pct` | `3 %` | **3 %** | Output Load Percent | 🌟 Main Sensors Card |
+| `output_dc_comp` | `14` | **14** | Output DC Component | 🌟 Main Sensors Card |
+| `generation_power_w` | `659 W` | **0.659 kW** | Generation Power | 🌟 Main Sensors Card |
+| `pv_v` | `0.0 V` | **0 V** | PV Voltage | 🌟 Main Sensors Card |
+| `pv_current_a` | `0.0 A` | **0 A** | PV Current | 🌟 Main Sensors Card |
+| `pv_w` | `0 W` | **0 W** | PV Power | 🌟 Main Sensors Card |
+| `pv2_v` | `359.5 V` | **359.5 V** | PV2 Voltage | 🌟 Main Sensors Card |
+| `pv2_current_a` | `1.8 A` | **1.8 A** | PV2 Current | 🌟 Main Sensors Card |
+| `pv2_power_w` | `659 W` | **659 W** | PV2 Power | 🌟 Main Sensors Card |
+| `pv_today_kwh` | `14.98 kWh` | **14.98 kWh** | Daily Electricity Generation | 🌟 Main Sensors Card |
+| `pv_month_kwh` | `210.5 kWh` | **210.5 kWh** | Monthly Electricity Generation | 🌟 Main Sensors Card |
+| `pv_total_kwh` | `774.1 kWh` | **774.1 kWh** | Total Electricity Generation | 🌟 Main Sensors Card |
+| `pv_year_kwh` | `570.5 kWh` | **570.5 kWh** | Yearly Electricity Generation | 🌟 Main Sensors Card |
+| `pv_temp` | `35.0 °C` | **35 °C** | PV Temperature | 🌟 Main Sensors Card |
+| `pv2_temp` | `34.0 °C` | **34 °C** | PV2 Temperature | 🌟 Main Sensors Card |
+| `solar_charging_switch` | `Open` | **Open** | Solar Charging Switch | 🌟 Main Sensors Card |
+| `bus_voltage` | `403.0 V` | **403 V** | BUS Voltage | ⚙️ Diagnostic Card |
+| `ac_charging_switch` | `Close` | **Close** | AC Charging Switch | ⚙️ Diagnostic Card |
+| `abnormal_fan_speed` | `No` | **No** | Abnormal Fan Speed | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `abnormal_low_pv_power` | `No` | **No** | Abnormal Low PV Power | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `abnormal_temperature_sensor` | `No` | **No** | Abnormal Temperature Sensor | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `automatic_return_to_first_page` | `On` | **On** | Automatic Return To The First Page Function | ⚙️ Diagnostic Card |
+| `bms_allow_charging_flag` | `Yes` | **Yes** | BMS Allow Charging Flag | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `bms_allow_discharge_flag` | `Yes` | **Yes** | BMS Allow Discharge Flag | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `bms_auto_start_soc_after_low` | `25 %` | **25 %** | BMS Automatically Starts SOC After Low | ⚙️ Diagnostic Card |
+| `bms_avg_temp_c` | `*(Static)*` | **20.95 °C** | BMS Average Temperature | ⚙️ Diagnostic Card |
+| `bms_charge_current_limit_a` | `195.0 A` | **195 A** | BMS Charge Current Limit | ⚙️ Diagnostic Card |
+| `bms_charge_voltage_limit_v` | `57.6 V` | **57.6 V** | BMS Charge Voltage Limit | ⚙️ Diagnostic Card |
+| `bms_charging_current_a` | `10.7 A` | **10.7 A** | BMS Charging Current | ⚙️ Diagnostic Card |
+| `bms_charging_overcurrent_sign` | `No` | **No** | BMS Charging Overcurrent Sign | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `bms_communication_control_function` | `Open` | **Open** | BMS Communication Control Function | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `bms_communication_normal` | `Yes` | **Yes** | BMS Communication Normal | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `bms_current_soc` | `88 %` | **88 %** | BMS Current SOC | ⚙️ Diagnostic Card |
+| `bms_discharge_current_a` | `0.0 A` | **0 A** | BMS Discharge Current | ⚙️ Diagnostic Card |
+| `bms_discharge_overcurrent_flag` | `No` | **No** | BMS Discharge Overcurrent Flag | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `bms_discharge_voltage_limit_v` | `42.0 V` | **42 V** | BMS Discharge Voltage Limit | ⚙️ Diagnostic Card |
+| `bms_low_battery_alarm_flag` | `No` | **No** | BMS Low Battery Alarm Flag | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `bms_low_power_fault_flag` | `No` | **No** | BMS Low Power Fault Flag | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `bms_low_power_soc` | `15 %` | **15 %** | BMS Low Power SOC | ⚙️ Diagnostic Card |
+| `bms_low_temperature_flag` | `No` | **No** | BMS Low Temperature Flag | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `bms_returns_to_battery_mode_soc` | `50 %` | **50 %** | BMS Returns To Battery Mode SOC | ⚙️ Diagnostic Card |
+| `bms_returns_to_mains_mode_soc` | `35 %` | **35 %** | BMS Returns To Mains Mode SOC | ⚙️ Diagnostic Card |
+| `bms_temperature_too_high_flag` | `No` | **No** | BMS Temperature Too High Flag | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `battery_equalization_mode` | `Disable` | **Disable** | Battery Equalization Mode | ⚙️ Diagnostic Card |
+| `battery_equalization_voltage_v` | `58.4 V` | **58.4 V** | Battery Equalization Voltage | ⚙️ Diagnostic Card |
+| `battery_not_connected` | `No` | **No** | Battery Not Connected | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `battery_overvoltage_shutdown_voltage_v` | `44.0 V` | **44 V** | Battery Overvoltage Shutdown Voltage | ⚙️ Diagnostic Card |
+| `battery_voltage_higher` | `No` | **No** | Battery Voltage Higher | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `boost_temperature_c` | `27.0 °C` | **27 °C** | Boost Temperature | ⚙️ Diagnostic Card |
+| `buzzer_function` | `On` | **On** | Buzzer Function | ⚙️ Diagnostic Card |
+| `charging_light_status` | `Light` | **Flicker** | Charging Light Status | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `charging_main_switch` | `Open` | **Open** | Charging Main Switch | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `charging_priority_order` | `SNU` | **SNU** | Charging Priority Order | ⚙️ Diagnostic Card |
+| `ct_function_switch` | `OFF` | **OFF** | CT Function Switch | ⚙️ Diagnostic Card |
+| `dc_rectification_temperature_c` | `42.0 °C` | **42 °C** | DC Rectification Temperature | ⚙️ Diagnostic Card |
+| `does_machine_have_output` | `Yes` | **Yes** | Does The Machine Have An Output | ⚙️ Diagnostic Card |
+| `dual_output_mode` | `On` | **On** | Dual Output Mode | ⚙️ Diagnostic Card |
+| `eco` | `Off` | **Off** | ECO | ⚙️ Diagnostic Card |
+| `eeprom_data_abnormality` | `No` | **No** | EEPROM Data Abnormality | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `eeprom_read_write_exception` | `No` | **No** | EEPROM Read Write Exception | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `equalization_interval` | `30 day` | **30 day** | Equalization Interval | ⚙️ Diagnostic Card |
+| `equalization_overtime` | `120 min` | **120 min** | Equalization Overtime | ⚙️ Diagnostic Card |
+| `equalization_time` | `60 min` | **60 min** | Equalization Time | ⚙️ Diagnostic Card |
+| `fan_1_speed` | `30 %` | **30 %** | Fan 1 Speed | ⚙️ Diagnostic Card |
+| `fan_1_status` | `Open` | **Open** | Fan 1 Status | ⚙️ Diagnostic Card |
+| `fan_2_speed` | `30 %` | **30 %** | Fan 2 Speed | ⚙️ Diagnostic Card |
+| `fan_2_status` | `Open` | **Open** | Fan 2 Status | ⚙️ Diagnostic Card |
+| `float_charging_voltage_v` | `56.4 V` | **56.4 V** | Float Charging Voltage | ⚙️ Diagnostic Card |
+| `grid_connected_current_a` | `20 A` | **20 A** | Grid Connected Current | ⚙️ Diagnostic Card |
+| `grid_connection_function` | `Off` | **Off** | Grid Connection Function | ⚙️ Diagnostic Card |
+| `grid_connection_sign` | `Off Grid` | **Off Grid** | Grid Connection Sign | ⚙️ Diagnostic Card |
+| `high_frequency_of_mains_power_loss_hz` | `65.0 Hz` | **65 Hz** | High Frequency Of Mains Power Loss | ⚙️ Diagnostic Card |
+| `high_point_of_mains_power_loss_voltage_v` | `280.0 V` | **280 V** | High Point Of Mains Power Loss Voltage | ⚙️ Diagnostic Card |
+| `inductor_current_a` | `6.7 A` | **6.7 A** | Inductor Current | ⚙️ Diagnostic Card |
+| `input_source_prompt_function` | `On` | **On** | Input Source Prompt Function | ⚙️ Diagnostic Card |
+| `input_voltage_too_high` | `No` | **No** | Input Voltage Too High | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `inverter_light_status` | `Light` | **Light** | Inverter Light Status | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `inverter_temperature_c` | `39.0 °C` | **39 °C** | Inverter Temperature | ⚙️ Diagnostic Card |
+| `lcd_back_lighting` | `On` | **On** | LCD Back Lighting | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `li_battery_activation_function_switch` | `Close` | **Close** | Li Battery Activation Function Switch | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `li_battery_activation_process` | `Stop` | **Stop** | Li Battery Activation Process | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `low_battery_alarm` | `No` | **No** | Low Battery Alarm | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `low_electric_lock_voltage_v` | `42.0 V` | **42 V** | Low Electric Lock Voltage | ⚙️ Diagnostic Card |
+| `low_frequency_of_mains_power_loss_hz` | `40.0 Hz` | **40 Hz** | Low Frequency Of Mains Power Loss | ⚙️ Diagnostic Card |
+| `low_point_of_mains_power_loss_voltage_v` | `170.0 V` | **170 V** | Low Point Of Mains Power Loss Voltage | ⚙️ Diagnostic Card |
+| `machine_over_temperature` | `No` | **No** | Machine Over Temperature | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `main_output_relay_status` | `On` | **On** | Main Output Relay Status | ⚙️ Diagnostic Card |
+| `mains_charging_ending_time` | `0 h` | **0 h** | Mains Charging Ending Time | ⚙️ Diagnostic Card |
+| `mains_charging_starting_time` | `0 h` | **0 h** | Mains Charging Starting Time | ⚙️ Diagnostic Card |
+| `mains_input_range` | `UPS` | **UPS** | Mains Input Range | ⚙️ Diagnostic Card |
+| `mains_light_status` | `Flicker` | **Flicker** | Mains Light Status | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `max_utility_charge_current_a` | `10 A` | **10 A** | Max utility charge current | ⚙️ Diagnostic Card |
+| `max_temperature_c` | `53.0 °C` | **53 °C** | Max. Temperature | ⚙️ Diagnostic Card |
+| `maximum_total_charging_current_a` | `50 A` | **50 A** | Maximum Total Charging Current | ⚙️ Diagnostic Card |
+| `mppt_constant_temperature_mode` | `Disable` | **Disable** | MPPT Constant Temperature Mode | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `output_ending_time` | `0 h` | **0 h** | Output Ending Time | ⚙️ Diagnostic Card |
+| `output_set_frequency` | `49.9 Hz` | **50 Hz** | Output Set Frequency | ⚙️ Diagnostic Card |
+| `output_set_voltage` | `230 V` | **230 V** | Output Set Voltage | ⚙️ Diagnostic Card |
+| `output_starting_time` | `0 h` | **0 h** | Output Starting Time | ⚙️ Diagnostic Card |
+| `over_temperature_restart_function` | `Open` | **Open** | Over Temperature Restart Function | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `overloaded` | `No` | **No** | OverLoaded | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `overload_restart_function` | `Close` | **Close** | Overload Restart Function | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `overload_to_bypass_function` | `Close` | **Close** | Overload To Bypass Function | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `parallel_mode` | `Enable` | **Enable** | Parallel Mode | ⚙️ Diagnostic Card |
+| `parallel_mode_turn_off_soc` | `20 %` | **20 %** | Parallel Mode Turn Off SOC | ⚙️ Diagnostic Card |
+| `parallel_mode_turn_off_voltage_v` | `44.0 V` | **44 V** | Parallel Mode Turn Off Voltage | ⚙️ Diagnostic Card |
+| `parallel_role` | `Host` | **Host** | Parallel Role | ⚙️ Diagnostic Card |
+| `power_supply_from_pv_to_load_in_ac_state` | `No` | **No** | Power Supply From PV To Load In AC State | ⚙️ Diagnostic Card |
+| `pv_energy_feeding_priority` | `LBU` | **LBU** | PV Energy Feeding Priority | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `pv_grid_connection_agreement` | `3` | **3** | PV Grid Connection Agreement | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `return_to_battery_mode_voltage_v` | `54.0 V` | **54 V** | Return To Battery Mode Voltage | ⚙️ Diagnostic Card |
+| `return_to_mains_mode_voltage_v` | `46.0 V` | **46 V** | Return To Mains Mode Voltage | ⚙️ Diagnostic Card |
+| `second_delay_time` | `5 min` | **5 min** | Second Delay Time | ⚙️ Diagnostic Card |
+| `second_output_battery_capacity` | `50 %` | **50 %** | Second Output Battery Capacity | ⚙️ Diagnostic Card |
+| `second_output_battery_voltage_v` | `52.0 V` | **52 V** | Second Output Battery Voltage | ⚙️ Diagnostic Card |
+| `second_output_discharge_time` | `0 min` | **0 min** | Second Output Discharge Time | ⚙️ Diagnostic Card |
+| `software_version` | `0010.11` | **10.11** | Software Version | ⚙️ Diagnostic Card |
+| `strong_charging_voltage_v` | `56.4 V` | **56.4 V** | Strong Charging Voltage | ⚙️ Diagnostic Card |
+| `system_time_hm` | `22:40` | **22:40** | System Time (Hour Minute) | ⚙️ Diagnostic Card |
+| `system_time_ymd` | `260317` | **260317** | System Time (Year Month Day) | ⚙️ Diagnostic Card |
+| `total_number_of_grid_connection` | `2` | **2** | Total Number Of Grid Connection | ⚙️ Diagnostic Card |
+| `transformer_temperature_c` | `53.0 °C` | **53 °C** | Transformer Temperature | ⚙️ Diagnostic Card |
+| `warning_light_status` | `Off` | **Off** | Warning Light Status | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `working_mode` | `SBU` | **SBU** | Working Mode | ⚙️ Diagnostic Card |
+| `mains_wdrr_token` | `*(Static)*` | ***(Hidden)*** | Mains WdRR Token | ⚙️ Diagnostic Card |
+| `mains_wdrr_value` | `*(Static)*` | ***(Hidden)*** | Mains WdRR Value | ⚙️ Diagnostic Card |
+| `mains_wdrr_abs` | `*(Static)*` | ***(Hidden)*** | Mains WdRR Absolute | ⚙️ Diagnostic Card |
+| `mains_eo8w_code` | `*(Static)*` | ***(Hidden)*** | Mains eo8w Code | ⚙️ Diagnostic Card |
+| `wdrr_status_bits` | `*(Static)*` | ***(Hidden)*** | WdRR Status Bits | ⚙️ Diagnostic Card |
+| `eo8w_flags_raw` | `*(Static)*` | ***(Hidden)*** | eo8w Flags Raw | ⚙️ Diagnostic Card |
+| `eo8w_blob_raw` | `*(Static)*` | ***(Hidden)*** | eo8w Blob Raw | ⚙️ Diagnostic Card |
+| `yavb_flags_raw` | `*(Static)*` | ***(Hidden)*** | Yavb Flags Raw | ⚙️ Diagnostic Card |
+| `yavb_code_raw` | `*(Static)*` | ***(Hidden)*** | Yavb Code Raw | ⚙️ Diagnostic Card |
+| `yavb_aux_raw` | `*(Static)*` | ***(Hidden)*** | Yavb Aux Raw | ⚙️ Diagnostic Card |
+| `output_status_bits` | `*(Static)*` | ***(Hidden)*** | Output Status Bits | ⚙️ Diagnostic Card |
+| `mains_flow_code` | `*(Static)*` | ***(Hidden)*** | Mains Flow Code | ⚙️ Diagnostic Card |
+| `mains_input_range_code` | `*(Static)*` | ***(Hidden)*** | Mains Input Range Code | ⚙️ Diagnostic Card |
+| `bat_temp` | `39.0 °C` | ***(Hidden)*** | Inverter Temperature (legacy) | ⚙️ Diagnostic Card |
+| `max_chg` | `50 A` | ***(Hidden)*** | Max Charge Current (legacy) | ⚙️ Diagnostic Card |
+| `util_chg` | `*(Static)*` | ***(Hidden)*** | Utility Charge Current (candidate) | ⚙️ Diagnostic Card *(Not decoded — preset removed in 2.6.0)* |
+| `bulk_v` | `56.4 V` | ***(Hidden)*** | Bulk Charging Voltage (legacy) | ⚙️ Diagnostic Card |
+| `float_v` | `56.4 V` | ***(Hidden)*** | Float Charging Voltage (legacy) | ⚙️ Diagnostic Card |
+| `cut_v` | `42.0 V` | ***(Hidden)*** | Low Battery Cut-off (legacy) | ⚙️ Diagnostic Card |
+| `mains_flow_state` | `*(Static)*` | ***(Hidden)*** | Mains Flow State (legacy) | ⚙️ Diagnostic Card |

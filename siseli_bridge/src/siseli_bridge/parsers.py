@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Tuple
 from . import state as _shared_state
 from .loggers import log, log_kv, json_log, log_payload_preview, log_error_always
 from .sensors import SENSORS
+from .modbus_blocks import decode_modbus_blocks
 from .config import (
     STATE_CACHE_FILE, STREAM_STALE_SECONDS, LOG_STREAM_EVENTS, MAX_STREAM_BUFFER,
     MAX_MQTT_PACKET, PRINTABLE_ASCII_RE, STRICT_NUM_RE,
@@ -40,7 +41,6 @@ def mqtt_type_name(first_byte: int) -> str:
     """Return a human-readable MQTT packet type from the first byte."""
     ptype = (first_byte >> 4) & 0x0F
     return MQTT_PACKET_TYPES.get(ptype, f"UNKNOWN({ptype})")
-
 
 
 SEQ_MOD = 1 << 32
@@ -527,7 +527,7 @@ def append_stream_data(flow_key: Tuple[str, int, str, int], seq: int, payload: b
 
 
 def _get_mqtt_publish():
-    """Minimal deferred import — only for MQTT publish callables not available in state.py."""
+    """Minimal deferred import -- only for MQTT publish callables not available in state.py."""
     from . import mqtt
     return mqtt.publish_sensor_discovery, mqtt.publish_grouped_state
 
@@ -1690,7 +1690,20 @@ class SolarParser:
                     log_payload_preview("[UNPARSED PAYLOAD: NO BLOCKS]", payload_bytes, topic=source_topic)
                 return False
 
-            state = SolarParser._try_ascii_schema(blocks)
+            ascii_state = SolarParser._try_ascii_schema(blocks)
+            modbus_state = decode_modbus_blocks(blocks)
+            state = {**ascii_state, **modbus_state} if modbus_state else ascii_state
+            if modbus_state:
+                # The binary path has no built-in derivations: run the same
+                # energy/status calculations the ASCII path gets.
+                SolarParser._apply_energy_dashboard_calculations(state)
+                SolarParser._derive_battery_status(state)
+                if "pv_w" in state or "pv2_power_w" in state:
+                    total = int((state.get("pv_w") or 0) + (state.get("pv2_power_w") or 0))
+                    state["generation_power_w"] = total
+                    state["c_generation_power_w"] = SolarParser._scale_main_power(total)
+                    state["solar_charging_switch"] = "Open" if total > 0 else "Close"
+
             if state:
                 clean_state = SolarParser._drop_none_values(state)
                 if not clean_state:
@@ -1781,5 +1794,3 @@ class SolarParser:
             if LOG_UNPARSED_PUBLISH:
                 log_payload_preview("[PARSER ERROR PAYLOAD]", payload_bytes, topic=source_topic, error=str(exc))
             return False
-
-

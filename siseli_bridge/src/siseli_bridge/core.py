@@ -693,9 +693,8 @@ def handle_inverter_tcp_packet(pkt) -> None:
                 log_payload_preview("[MQTT PAYLOAD]", publish_payload, topic=topic)
             if publish_payload:
                 record_modbus_response(publish_payload)
-                parsed_ok = SolarParser.parse_payload(publish_payload, source_topic=topic)
-                if not parsed_ok and LOG_UNPARSED_PUBLISH:
-                    log_payload_preview("[MQTT PAYLOAD NOT PARSED]", publish_payload, topic=topic)
+                SolarParser.parse_payload(publish_payload, source_topic=topic)
+
 
 
 def handle_cloud_tcp_packet(pkt) -> None:

@@ -14,8 +14,8 @@ from .sensors import (
     get_sensor_group,
 )
 
-LOCAL_TELEMETRY_AVAILABLE = False
-TEMPERATURE_TELEMETRY_AVAILABLE = False
+LOCAL_TELEMETRY_AVAILABLE = True
+TEMPERATURE_TELEMETRY_AVAILABLE = True
 
 LOCAL_LIVE_SENSOR_KEYS = {
     "grid_v", "grid_hz", "pv_v", "pv_w", "pv_current_a",

@@ -235,6 +235,16 @@ SENSORS: Dict[str, Dict[str, object]] = {
     "output_status_bits": sensor("Settings - Output Status Bits", icon="mdi:code-brackets", entity_category="diagnostic", enabled_by_default=False),
     "mains_flow_code": sensor("Settings - Mains Flow Code", icon="mdi:numeric", entity_category="diagnostic", enabled_by_default=False),
     "mains_input_range_code": sensor("Settings - Mains Input Range Code", icon="mdi:code-string", entity_category="diagnostic", enabled_by_default=False),
+    # RWB1 / Modbus block decoder (modbus_blocks.py)
+    "rated_power_w": sensor("Device Info - Rated Power", unit="W", device_class="power", state_class="measurement", icon="mdi:flash", entity_category="diagnostic"),
+    "nominal_apparent_power_va": sensor("Device Info - Nominal Apparent Power", unit="VA", device_class="apparent_power", state_class="measurement", icon="mdi:flash", entity_category="diagnostic"),
+    "nominal_output_voltage_v": sensor("Device Info - Nominal Output Voltage", unit="V", device_class="voltage", state_class="measurement", icon="mdi:flash", entity_category="diagnostic"),
+    "nominal_output_current_a": sensor("Device Info - Nominal Output Current", unit="A", device_class="current", state_class="measurement", icon="mdi:current-ac", entity_category="diagnostic"),
+    "nominal_battery_voltage_v": sensor("Device Info - Nominal Battery Voltage", unit="V", device_class="voltage", state_class="measurement", icon="mdi:battery", entity_category="diagnostic"),
+    "nominal_grid_voltage_v": sensor("Device Info - Nominal Grid Voltage", unit="V", device_class="voltage", state_class="measurement", icon="mdi:transmission-tower", entity_category="diagnostic"),
+    "nominal_output_frequency_hz": sensor("Device Info - Nominal Output Frequency", unit="Hz", device_class="frequency", state_class="measurement", icon="mdi:current-ac", entity_category="diagnostic"),
+    "nominal_grid_current_a": sensor("Device Info - Nominal Grid Current", unit="A", device_class="current", state_class="measurement", icon="mdi:current-ac", entity_category="diagnostic"),
+    "dual_output_turn_off_voltage_v": sensor("Settings - Dual Output Turn Off Voltage", unit="V", device_class="voltage", state_class="measurement", icon="mdi:battery-arrow-down-outline", entity_category="diagnostic"),
 
     # Compatibility aliases for older entity names
     "bat_temp": sensor("Settings - Inverter Temperature (legacy)", unit="°C", device_class="temperature", state_class="measurement", icon="mdi:thermometer", entity_category="diagnostic", enabled_by_default=False),
@@ -245,6 +255,15 @@ SENSORS: Dict[str, Dict[str, object]] = {
     "cut_v": sensor("Settings - Low Battery Cut-off (legacy)", unit="V", device_class="voltage", state_class="measurement", icon="mdi:battery-off-outline", entity_category="diagnostic", enabled_by_default=False),
     "mains_flow_state": sensor("Settings - Mains Flow State (legacy)", icon="mdi:swap-horizontal-bold", entity_category="diagnostic", enabled_by_default=False),
 }
+from .modbus_blocks import RAW_REGISTER_NUMBERS
+
+for _reg in sorted(RAW_REGISTER_NUMBERS):
+    SENSORS[f"reg_{_reg}_raw"] = sensor(
+        f"Modbus - Register {_reg} Raw",
+        icon="mdi:code-braces",
+        entity_category="diagnostic",
+        enabled_by_default=False,
+    )
 
 #: Sensors with no decode path. Their only values used to come from hardcoded
 #: presets keyed on one specific inverter's settings -- fault flags that could

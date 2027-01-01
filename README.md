@@ -109,7 +109,7 @@ Ensure the official **Mosquitto Broker** add-on is installed and configured:
 
 ### Step 2: Add Repository
 
-1. Copy this repository URL: `https://github.com/gravyflex/siseli-ha`
+1. Copy this repository URL: `https://github.com/balbeska26/siseli-ha`
 2. In Home Assistant, go to **Settings -> Add-ons -> Add-on Store**.
 3. Click the three dots in the top right -> **Repositories**.
 4. Paste the URL and click **Add**.
@@ -275,10 +275,6 @@ calls PV2, and the official app shows the same split. `Generation Power` sums bo
 channels, so your totals are correct.
 
 ---
-
-## 🇺🇦 Українською (Ukrainian)
-
-Цей додаток дозволяє інтегрувати інвертори, сумісні з Siseli Cloud, у Home Assistant без використання зовнішніх хмар (підтримуються бренди Solar of Things, LUMINOUS NEO, PowMr, Taico та інші). Він перехоплює трафік, що йде до хмари Siseli, та автоматично створює сенсори. Повна інструкція з налаштування доступна в розділі README вище (англійською).
 
 ---
 
