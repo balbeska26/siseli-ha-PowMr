@@ -318,6 +318,15 @@ def enable_iptables_redirect(inverter_ip: str, target_host: str, target_port: in
         f"  }}\n"
         f"}}\n"
     )
+    res = subprocess.run(["nft", "-f", "-"], input=ruleset.encode("utf-8"), capture_output=True)
+    if res.returncode == 0:
+        log(
+            f"[MQTT PROXY] nftables REDIRECT enabled: MQTT -> :{proxy_port}, HTTP -> :{proxy_port + 1}",
+            level="info",
+        )
+    else:
+        log(f"[MQTT PROXY] nftables ERROR: {res.stderr.decode('utf-8', errors='ignore')}", level="error")
+
 
 def disable_iptables_redirect(inverter_ip: str, target_host: str, target_port: int, proxy_port: int) -> None:
     try:
