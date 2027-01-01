@@ -1,8 +1,8 @@
-name: 'Siseli Inverter Bridge'
+name: 'Siseli HA PowMr'
 description: 'Local bridge for Siseli-compatible inverters with MQTT discovery for Home Assistant.'
-version: '2.6.12'
+version: '1.1.1'
 slug: 'siseli_bridge'
-url: 'https://github.com/gravyflex/siseli-ha/blob/main/README.md'
+url: 'https://github.com/balbeska26/siseli-ha-PowMr/blob/main/README.md'
 init: false
 arch:
   - aarch64
@@ -26,16 +26,16 @@ options:
   LOCAL_TELEMETRY_SOURCE: '192.168.0.241'
 
   INVERTER_IP: '192.168.1.139'
-  ROUTER_IP: '192.168.1.1'
+  ROUTER_IP: '192.168.0.1'
   INVERTER_MAC: ''
   ROUTER_MAC: ''
   AUTO_INTERCEPT: true
 
   MQTT_DISCOVERY_PREFIX: 'homeassistant'
-  DEVICE_ID: 'siseli_inverter_1'
-  DEVICE_NAME: 'Siseli Inverter 1'
-  MODEL_NAME: 'Siseli Inverter 1'
-  MANUFACTURER: 'Siseli Compatible'
+  DEVICE_ID: 'inverter_1'
+  DEVICE_NAME: 'Inverter 1'
+  MODEL_NAME: 'Inverter 1'
+  MANUFACTURER: 'PowMr'
   ENTITY_PREFIX: 'Siseli'
   INVERTER_COUNT: 1
   BATTERY_COUNT: 1
