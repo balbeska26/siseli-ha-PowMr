@@ -1,7 +1,9 @@
 import asyncio
 import json
 import random
+import socket
 import string
+import struct
 import subprocess
 import threading
 from typing import Callable, Optional, Set
@@ -12,6 +14,16 @@ INJECT_INTERVAL_SEC = 170
 POLL_PERIOD_MS = 3000
 POLL_DURATION_MS = 180000
 BLOCKS_TO_POLL = ["PS4Z", "Sgx0", "zsui"]
+SO_ORIGINAL_DST = 80
+
+def _get_original_dst(writer: asyncio.StreamWriter, fallback_host: str, fallback_port: int) -> tuple[str, int]:
+    try:
+        sock = writer.get_extra_info("socket")
+        raw = sock.getsockopt(socket.SOL_IP, SO_ORIGINAL_DST, 16)
+        port, ip_bytes = struct.unpack("!2xH4s8x", raw)
+        return socket.inet_ntoa(ip_bytes), port
+    except Exception:
+        return fallback_host, fallback_port
 
 def _encode_remaining_length(length: int) -> bytes:
     encoded = bytearray()
@@ -152,7 +164,6 @@ class _ProxySession:
                 if not self.rpc_topic:
                     self.rpc_topic = f"dtu/{self.dtu_id}/sub/service/dev_rpc"
                 log(f"[MQTT PROXY] Detected DTU={self.dtu_id}, RPC topic={self.rpc_topic}", level="info")
-
     async def _dtu_to_cloud(self) -> None:
         while self.running:
             pkt = await _read_mqtt_packet(self.dtu_reader)
@@ -248,11 +259,10 @@ class _ProxySession:
 
     async def run(self) -> None:
         peer = self.dtu_writer.get_extra_info("peername")
-        log(f"[MQTT PROXY] Inverter connected from {peer}", level="info")
+        dst_host, dst_port = _get_original_dst(self.dtu_writer, self.cloud_host, self.cloud_port)
+        log(f"[MQTT PROXY] Inverter connected from {peer} -> cloud {dst_host}:{dst_port}", level="info")
         try:
-            self.cloud_reader, self.cloud_writer = await asyncio.open_connection(
-                self.cloud_host, self.cloud_port
-            )
+            self.cloud_reader, self.cloud_writer = await asyncio.open_connection(dst_host, dst_port)
             tasks = [
                 asyncio.create_task(self._dtu_to_cloud()),
                 asyncio.create_task(self._cloud_to_dtu()),
@@ -314,7 +324,7 @@ def enable_iptables_redirect(inverter_ip: str, target_host: str, target_port: in
         f"table ip siseli_mitm {{\n"
         f"  chain prerouting {{\n"
         f"    type nat hook prerouting priority -150; policy accept;\n"
-        f"    ip saddr {inverter_ip} ip daddr {target_host} tcp dport {target_port} redirect to :{proxy_port}\n"
+        f"    ip saddr {inverter_ip} tcp dport {target_port} redirect to :{proxy_port}\n"
         f"    ip saddr {inverter_ip} ip daddr 8.212.16.60 tcp dport 80 redirect to :{proxy_port + 1}\n"
         f"  }}\n"
         f"  chain postrouting {{\n"
@@ -326,7 +336,7 @@ def enable_iptables_redirect(inverter_ip: str, target_host: str, target_port: in
     res = subprocess.run(["nft", "-f", "-"], input=ruleset.encode("utf-8"), capture_output=True)
     if res.returncode == 0:
         log(
-            f"[MQTT PROXY] nftables REDIRECT enabled: MQTT -> :{proxy_port}, HTTP -> :{proxy_port + 1}",
+            f"[MQTT PROXY] nftables REDIRECT enabled: ANY:{target_port} -> :{proxy_port}, HTTP -> :{proxy_port + 1}",
             level="info",
         )
     else:
@@ -375,3 +385,4 @@ def start_mqtt_proxy(
     thread = threading.Thread(target=_runner, name="mqtt-mitm-proxy", daemon=True)
     thread.start()
     return thread
+
