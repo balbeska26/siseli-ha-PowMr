@@ -312,12 +312,11 @@ def enable_iptables_redirect(inverter_ip: str, target_host: str, target_port: in
         f"    ip saddr {inverter_ip} ip daddr {target_host} tcp dport {target_port} redirect to :{proxy_port}\n"
         f"    ip saddr {inverter_ip} ip daddr 8.212.16.60 tcp dport 80 redirect to :{proxy_port + 1}\n"
         f"  }}\n"
+        f"  chain postrouting {{\n"
+        f"    type nat hook postrouting priority srcnat; policy accept;\n"
+        f"    ip saddr {inverter_ip} udp dport 53 masquerade\n"
+        f"  }}\n"
         f"}}\n"
-    )
-    subprocess.run(["nft", "-f", "-"], input=ruleset.encode("utf-8"), check=True)
-    log(
-        f"[MQTT PROXY] nftables REDIRECT enabled: MQTT -> :{proxy_port}, HTTP(8.212.16.60:80) -> :{proxy_port + 1}",
-        level="info",
     )
 
 def disable_iptables_redirect(inverter_ip: str, target_host: str, target_port: int, proxy_port: int) -> None:
