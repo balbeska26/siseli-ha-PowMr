@@ -1,6 +1,6 @@
 name: 'Siseli HA PowMr'
 description: 'Local bridge for Siseli-compatible inverters with MQTT discovery for Home Assistant.'
-version: '1.1.14'
+version: '1.2.0'
 slug: 'siseli_bridge'
 url: 'https://github.com/balbeska26/siseli-ha-PowMr/blob/main/README.md'
 init: false
