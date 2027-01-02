@@ -1,64 +1,60 @@
 type: vertical-stack
 cards:
-  - type: entities
-    title: ?? Аккумулятор и уставки заряда
-    show_header_toggle: false
+  - type: horizontal-stack
+    cards:
+      - type: gauge
+        entity: sensor.inverter_1_solar_coverage
+        name: РџРѕРєСЂС‹С‚РёРµ СЃРѕР»РЅС†РµРј
+        min: 0
+        max: 100
+        needle: true
+        severity:
+          green: 70
+          yellow: 30
+          red: 0
+      - type: vertical-stack
+        cards:
+          - type: tile
+            entity: sensor.inverter_1_pv_energy
+            name: Р’С‹СЂР°Р±РѕС‚РєР° РЎР­РЎ (РєР’С‚В·С‡)
+            icon: mdi:solar-power
+            color: amber
+          - type: tile
+            entity: sensor.inverter_1_grid_import_energy
+            name: РРјРїРѕСЂС‚ РёР· СЃРµС‚Рё (РєР’С‚В·С‡)
+            icon: mdi:transmission-tower-import
+            color: blue
+  - type: history-graph
+    title: Р‘Р°Р»Р°РЅСЃ РјРѕС‰РЅРѕСЃС‚Рё РЎР­РЎ Рё РґРѕРјР° (12 С‡)
+    hours_to_show: 12
     entities:
-      - entity: sensor.powmr_inverter_rwb1_battery_voltage
-        name: Напряжение АКБ
-      - entity: sensor.powmr_inverter_rwb1_battery_state_of_charge
-        name: Заряд АКБ (SOC)
-      - entity: sensor.powmr_inverter_rwb1_battery_charge_current
-        name: Ток заряда
-      - entity: sensor.powmr_inverter_rwb1_battery_discharge_current
-        name: Ток разряда
-      - entity: text_sensor.powmr_inverter_rwb1_battery_type
-        name: Тип АКБ
-      - entity: text_sensor.powmr_inverter_rwb1_charger_source_priority
-        name: Приоритет зарядки
-      - entity: text_sensor.powmr_inverter_rwb1_charger_status
-        name: Статус зарядки
-      - entity: sensor.powmr_inverter_rwb1_max_charge_current
-        name: Макс. общий ток заряда
-      - entity: sensor.powmr_inverter_rwb1_max_ac_charge_current
-        name: Макс. ток заряда от сети
-      - entity: sensor.powmr_inverter_rwb1_bulk_charge_voltage
-        name: Напряжение Bulk (CV)
-      - entity: sensor.powmr_inverter_rwb1_float_charge_voltage
-        name: Напряжение Float
-      - entity: sensor.powmr_inverter_rwb1_low_dc_cutoff_voltage
-        name: Порог отключения (Cutoff)
-      - entity: sensor.powmr_inverter_rwb1_back_to_grid_voltage
-        name: Возврат на сеть (SBU)
-      - entity: sensor.powmr_inverter_rwb1_back_to_battery_voltage
-        name: Возврат на АКБ (SBU)
-      - entity: sensor.powmr_inverter_rwb1_equalization_voltage
-        name: Напряжение выравнивания
-      - entity: sensor.powmr_inverter_rwb1_equalization_time
-        name: Время выравнивания
-      - entity: sensor.powmr_inverter_rwb1_equalization_timeout
-        name: Таймаут выравнивания
-      - entity: sensor.powmr_inverter_rwb1_equalization_interval
-        name: Интервал выравнивания
-
-  - type: entities
-    title: ?? Счётчики энергии и ESP32
-    show_header_toggle: false
+      - entity: sensor.inverter_1_pv_siseli_pv_power
+        name: РЎРѕР»РЅС†Рµ (Р’С‚)
+      - entity: sensor.inverter_1_load_siseli_output_active_power
+        name: РќР°РіСЂСѓР·РєР° РґРѕРјР° (Р’С‚)
+      - entity: sensor.inverter_1_grid_import_power
+        name: РР· СЃРµС‚Рё (Р’С‚)
+  - type: history-graph
+    title: РќР°РїСЂСЏР¶РµРЅРёРµ РЎР­РЎ Рё РіРѕСЂРѕРґСЃРєРѕР№ СЃРµС‚Рё (12 С‡)
+    hours_to_show: 12
     entities:
-      - entity: sensor.powmr_inverter_rwb1_pv_total_energy
-        name: Выработка от солнца (Всего)
-      - entity: sensor.powmr_inverter_rwb1_load_total_energy
-        name: Потреблено нагрузкой (Всего)
-      - entity: sensor.powmr_inverter_rwb1_grid_import_total_energy
-        name: Взято из сети (Всего)
-      - entity: sensor.powmr_inverter_rwb1_battery_charge_total_energy
-        name: Заряжено в АКБ (Всего)
-      - entity: sensor.powmr_inverter_rwb1_battery_discharge_total_energy
-        name: Разряжено из АКБ (Всего)
-      - entity: sensor.powmr_inverter_rwb1_max_ntc_temperature
-        name: Температура NTC инвертора
-        icon: mdi:thermometer
-      - entity: sensor.powmr_inverter_rwb1_wifi_signal
-        name: Сигнал Wi-Fi
-      - entity: sensor.powmr_inverter_rwb1_esp32_temperature
-        name: Температура ESP32
+      - entity: sensor.inverter_1_pv_siseli_pv_voltage
+        name: РќР°РїСЂСЏР¶РµРЅРёРµ PV (Р’)
+      - entity: sensor.inverter_1_grid_siseli_ac_input_voltage
+        name: РќР°РїСЂСЏР¶РµРЅРёРµ СЃРµС‚Рё (Р’)
+  - type: history-graph
+    title: РўРµРјРїРµСЂР°С‚СѓСЂР° Рё Р·Р°РіСЂСѓР·РєР° РёРЅРІРµСЂС‚РѕСЂР° (12 С‡)
+    hours_to_show: 12
+    entities:
+      - entity: sensor.inverter_1_load_siseli_inverter_temperature
+        name: РўРµРјРїРµСЂР°С‚СѓСЂР° (В°C)
+      - entity: sensor.inverter_1_load_siseli_output_load_percent
+        name: Р—Р°РіСЂСѓР·РєР° (%)
+  - type: history-graph
+    title: РњРѕС‰РЅРѕСЃС‚СЊ РЎР­РЎ Рё РЅР°РіСЂСѓР·РєРё (6 С‡)
+    hours_to_show: 6
+    entities:
+      - entity: sensor.inverter_1_pv_siseli_pv_power
+        name: РЎРѕР»РЅС†Рµ (Р’С‚)
+      - entity: sensor.inverter_1_load_siseli_output_active_power
+        name: РќР°РіСЂСѓР·РєР° (Р’С‚)
