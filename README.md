@@ -1,283 +1,97 @@
-# ☀️ Siseli Solar Cloud Home Assistant Bridge
+# Siseli / PowMr Inverter Bridge для Home Assistant (L2 TCP-инъекция)
 
-[![Version](https://img.shields.io/badge/version-2.6.12-blue.svg)](CHANGELOG.md)
-[![HA Add-on](https://img.shields.io/badge/Home%20Assistant-Add--on-green.svg)](https://www.home-assistant.io/)
-
-> **Acknowledgment:** This project is an expanded and generalized fork of the excellent work originally created at [yuraantonov11/siseli-ha](https://github.com/yuraantonov11/siseli-ha). Huge thanks to the original author!
-
-Unleash your Siseli-compatible inverter into Home Assistant — **100% locally and instantly** — without relying on external clouds for HA data. The bridge intercepts MQTT traffic to the Siseli Cloud, decodes it locally, and creates sensors via MQTT Auto-Discovery.
-
-> **🔒 Privacy Note:** Your Home Assistant instance intercepts the data for local use, but it simultaneously transparently forwards the traffic to the Siseli Cloud. This ensures your official mobile app continues to work flawlessly.
+Дополнение (Add-on) для **Home Assistant OS / Supervised**, обеспечивающее **непрерывную 3-секундную локальную телеметрию** и **двустороннее управление** гибридными солнечными инверторами **PowMr / Siseli** (с Wi-Fi-донглами на базе протокола Siseli MQTT, например `POW-HVM4.2M-24V` / `POW-HVM6.2M-48V`).
 
 ---
 
-## ✨ What is New (2.6.5)
+## Зачем нужен этот форк и чем он отличается от оригинала
 
-- Adds source-restricted, CRC-validated UDP telemetry from a read-only PowMr
-  gateway while keeping cloud forwarding independent.
-- Exposes validated live power, PV, inverter-temperature, status, overload, and
-  read-only LCD P-program values, including the model-correct P16 `OSO` label.
-- Gives live and temperature polling independent MQTT availability so a stale
-  poll cannot leave an old value looking current.
-- Keeps the 2.6.x truthfulness protections: discovery is published only for
-  validated values, null state is omitted, and undecoded entities stay disabled.
+Штатно Wi-Fi-донгл инвертора отправляет данные в облако Siseli только **раз в 5 минут** (300 секунд), а 3-секундные обновления включает лишь на 3 минуты, пока открыто мобильное приложение на смартфоне.
 
-## ✨ What is New (2.6.0)
-
-**This release removes sensors that were never read from your inverter.**
-
-Three blocks of the parser filled in around 37 sensors with hardcoded values whenever
-a raw field matched one specific inverter's configuration. That included twelve BMS
-alarm flags and eight fault indicators — `overloaded`, `machine_over_temperature`,
-`low_battery_alarm` and others — which were literal `"No"` strings in the source code.
-They could not report a fault under any circumstances. `mode` on the Main card was
-likewise the fixed string `"Battery Mode"`.
-
-Those sensors now report **Unknown**. That is not a regression: the previous value was
-not a reading. They stay in place, disabled by default on new installations, so that a
-future real decode brings them back with the same entity.
-
-Also fixed:
-
-- **Overload is now visible.** Output load above 100 % was being discarded, so an
-  overloaded inverter kept showing its last normal reading.
-- **The output relay can report Off.** It could previously only ever read `On`.
-- **Energy counters can no longer be poisoned.** BMS currents are range-checked, and
-  the calculated energy sensors only run on payloads that actually carry battery data.
-  A payload with no battery readings at all used to keep integrating a cached current.
-- **Six sensors had two sources disagreeing.** One temperature decoded as 117.5 °C from
-  one block and 51.0 °C from another; a state-of-charge percentage was being written
-  into a sensor measured in amps.
-- **`UPDATE_INTERVAL_SEC` now actually throttles.** It previously published on every
-  change, so the option did nothing despite being documented as saving database storage.
-- **Cell voltages no longer shift.** A collapsed cell used to renumber every cell after
-  it, so `cell_3_mv` would show physical cell 4.
-
-### If your energy totals look too high
-
-The calculated energy sensors are `total_increasing`, so an inflated value can never
-correct itself downward. Turn on **Reset Calculated Energy Counters**, restart the
-add-on once, then turn it back off.
-
-### New options
-
-- **Sensor Expiry (`EXPIRE_AFTER_SEC`)** — how long a value stays valid before Home
-  Assistant marks it unavailable. Default 600 seconds.
-- **Reset Calculated Energy Counters (`RESET_ENERGY_COUNTERS`)** — see above.
-
-## 📘 Add-on Page Documentation
-
-The add-on **Info** page in Home Assistant can show a "Visit ... page" link. This repository now points that link directly to this README.
-
-If you do not see the updated link yet:
-
-1. Open **Settings -> Add-ons -> Siseli Inverter Bridge**.
-2. Click **Rebuild**.
-3. Refresh the add-on page.
+В этой версии реализован **пассивный перехват L2/ARP + прозрачная TCP-инъекция RPC-команд**:
+* **Непрерывная телеметрия каждые 3 секунды 24/7:** мост раз в 170 секунд инжектирует в живую TCP-сессию команду опроса (`c=5, i=513`, блоки `PS4Z`, `Sgx0`, `zsui`), эмулируя открытое мобильное приложение.
+* **Никакого разрыва сокета и зависания DTU:** в отличие от MITM-прокси с `iptables`/`nftables`, инвертор держит прямое TCP-соединение с облаком Siseli. При остановке, перезагрузке или отключении Home Assistant сокет инвертора не разрывается — донгл продолжает штатную работу с облаком без необходимости физической перезагрузки.
+* **Прозрачная синхронизация SEQ/ACK:** модуль `tcp_injector.py` автоматически корректирует номера последовательности TCP (`SEQ` / `ACK`) между инвертором и облаком и поглощает локальные квитанции `dev_rpc_reply`, поэтому официальное мобильное приложение продолжает работать параллельно.
+* **Управление инвертором из Home Assistant (`Modbus FC06`):** добавлены сущности MQTT Auto-Discovery для мгновенного изменения параметров прямо с дашборда HA.
 
 ---
 
-## 🌟 Supported Brands
+## Возможности
 
-This add-on supports a wide range of inverter brands that utilize the Siseli IoT cloud platform, including but not limited to:
+### 1. Мониторинг (обновление каждые 3 секунды)
+* **Солнечные панели (PV):** напряжение (В), ток (А), текущая мощность (Вт), излишек генерации (Вт), статус солнечной зарядки.
+* **Аккумулятор (АКБ):** напряжение (В), уровень заряда (%), ток заряда/разряда (А), мощность заряда/разряда (Вт), статус ЗУ, работа от батареи.
+* **Городская сеть и выход 230 В:** наличие сети, входное/выходное напряжение (В) и частота (Гц), активная мощность нагрузки (Вт), полная мощность (ВА), загрузка инвертора (%), коэффициент мощности, расчётный импорт из сети.
+* **Счётчики энергии (`kWh`):** расчётные интеграторы заряда/разряда АКБ и импорта из сети (совместимы с панелью **Энергия / Energy Dashboard**).
+* **Диагностика и уставки:** температура инвертора (°C), текущий режим работы (`Line` / `Battery` / `Fault`), уставки напряжений и токов (`P02`, `P03`, `P05`, `P09`, `P10`, `P11`, `P12`, `P13`, `P26`, `P27`, `P29`, `P31–P35`).
 
-- Solar of Things
-- LUMINOUS NEO
-- SUN WISE
-- Queen Tech
-- LIB Life
-- Sun house
-- LeiLing
-- SunSaviour
-- ECOmenic
-- HC solar
-- 沐能低碳
-- PowMr
-- Taico
+### 2. Управление инвертором из Home Assistant (`Modbus FC06`)
+Все элементы управления публикуются в устройстве **`Inverter 1 Diagnostics`** (раздел *Конфигурация*):
 
----
-
-## 🚀 Quick Setup
-
-### Step 1: Prepare Home Assistant
-
-Ensure the official **Mosquitto Broker** add-on is installed and configured:
-
-1. Go to **Settings -> Add-ons -> Add-on Store**.
-2. Install **Mosquitto Broker**.
-3. Start it and ensure you have an MQTT user created.
-
-### Step 2: Add Repository
-
-1. Copy this repository URL: `https://github.com/balbeska26/siseli-ha`
-2. In Home Assistant, go to **Settings -> Add-ons -> Add-on Store**.
-3. Click the three dots in the top right -> **Repositories**.
-4. Paste the URL and click **Add**.
-
-### Step 3: Install & Configure
-
-1. Find **Siseli Inverter Bridge** in the store and click **Install**.
-2. Go to the **Configuration** tab.
-3. Fill in the required fields:
-   - **INVERTER_IP**: The local IP of your inverter (e.g., `192.168.1.139`).
-   - **ROUTER_IP**: The local IP of your router (e.g., `192.168.1.1`).
-   - **AUTO_INTERCEPT**: Keep `true` to use ARP Spoofing (automatic interception).
-
-   When using the companion read-only gateway:
-   - Set **AUTO_INTERCEPT** to `false` if routing is already handled externally.
-   - Set **LOCAL_TELEMETRY_SOURCE** to the gateway IPv4 address.
-   - Keep **LOCAL_TELEMETRY_PORT** aligned with the gateway destination port
-     (default `18900`).
-
-The UDP receiver is telemetry-only. It accepts no inverter commands or Modbus
-write functions, and frames from any source other than
-`LOCAL_TELEMETRY_SOURCE` are rejected.
-
-- Optional parallel-system fields:
-  - **INVERTER_COUNT**: Number of parallel inverters.
-  - **BATTERY_COUNT**: Number of batteries in the bank.
-  - **BATTERY_CAPACITY_PER_BATTERY_AH**: Capacity per battery in Ah.
-
-4. Go to the **Info** tab, enable **Watchdog**, and click **Start**.
-
-### Parallel Inverter/Battery Scaling
-
-When using multiple inverters in parallel, main summary power sensors are scaled with:
-
-`c_scaled_power = raw_power * INVERTER_COUNT`
-
-This is applied to:
-
-- `c_generation_power_w`
-- `c_mains_power_w`
-- `c_load_w`
-
-For battery-bank visibility, the bridge also publishes calculated BMS capacity helper sensors on the Main device:
-
-- `c_bms_total_capacity_ah`
-
-All calculated sensors use the `c_` prefix so they are easy to distinguish from raw inverter values.
+| Элемент в HA | Тип | Регистр Modbus (`FC06`) | Доступные значения |
+| :--- | :--- | :--- | :--- |
+| **Output Source Priority (P01)** | `select` | `5018` (`0x139A`) | `USB` (0), `SUB` (1), `SBU` (2), `MKS` (3) |
+| **Charger Source Priority (P16)** | `select` | `5017` (`0x1399`) | `Solar first (CSO)` (0), `Solar and Utility (SNU)` (1), `Only Solar (OSO)` (2) |
+| **LCD Backlight** | `switch` | `5004` (`0x138C`) | `ON` (1) / `OFF` (0) |
+| **RGB LED Light** | `switch` | `5036` (`0x13AC`) | `ON` (1) / `OFF` (0) |
 
 ---
 
-## 🛠 How it Works (Technical)
+## Требования и подготовка
 
-The add-on uses multiple methods for traffic interception. For the inverter to start sending data to this add-on, it needs to "think" it is sending it to the Siseli cloud:
-
-### Method A: ARP interception (recommended, default)
-
-With `AUTO_INTERCEPT` enabled, the add-on tricks the inverter into sending its data to Home Assistant instead of the router. The bridge parses the data and transparently forwards it to the Siseli cloud.
-
-> **⚠️ WARNING:** You are using ARP spoofing, which is a sensitive network technique. It can trigger security alerts on advanced network setups or enterprise routers (like UniFi or pfSense).
-
-### Method B: Router-side redirect (advanced, unsupported)
-
-Route traffic destined for the Siseli cloud IP through your Home Assistant host, and
-set `AUTO_INTERCEPT` to `false`.
-
-This works only if all three hold, which is why it is not supported:
-
-- the redirect must preserve `TARGET_HOST` (`8.212.18.157`) as the **destination IP**.
-  The bridge matches on that address, so anything that rewrites the destination — a DNS
-  override, a NAT redirect — is not seen at all;
-- the Home Assistant host must have `net.ipv4.ip_forward` enabled, or the inverter loses
-  its connection entirely;
-- your router must support policy routing of a single destination address.
-
-If you cannot use ARP interception, **switch port mirroring (SPAN) is the better
-answer**: mirror the inverter's port to the Home Assistant host and leave
-`AUTO_INTERCEPT` off. The sniffer is passive, so nothing else is required, and the
-inverter's traffic is never touched.
-
-> A DNS override pointing the Siseli domain at Home Assistant does **not** work. There
-> is no listener — the bridge observes traffic, it does not terminate it — so the
-> inverter's connection is simply refused.
+1. **Статический IP-адрес** для Wi-Fi-донгла инвертора в настройках DHCP вашего роутера (например, `192.168.0.216`).
+2. **Home Assistant OS** или **Home Assistant Supervised** (дополнение использует `host_network: true` и `NET_ADMIN` / `NET_RAW` для ARP-перехвата).
+3. Установленный брокер **Mosquitto broker** в Home Assistant.
 
 ---
 
-## 📊 Available Sensors
+## Установка
 
-This bridge dynamically extracts and exposes **almost every single sensor and data point available in the official Siseli app** (100+ entities) directly into Home Assistant via MQTT Auto-Discovery.
-
-Sensors are now split across multiple Home Assistant devices instead of one large combined device:
-
-- **Battery**
-- **BMS**
-- **Grid**
-- **Load**
-- **PV**
-- **Diagnostics** (for non-functional or fallback settings)
-
-The "More" tab diagnostics are functionally routed where possible (battery-related settings to Battery, mains/grid settings to Grid, PV/solar settings to PV, output/parallel settings to Load).
-
-The exposed data includes:
-
-- **🔋 Battery & BMS Status**
-  - Overall Voltage, Capacity (%), Charge/Discharge Currents, Battery Type
-  - Remaining Capacity (Ah), Nominal Capacity (Ah), Min/Max Cell Voltages, and individual cell voltages (1-16)
-- **⚡ Grid & Load Status**
-  - AC Input Voltage & Mains Frequency
-  - Active Load (W), Apparent Power (VA), Output Voltage/Frequency, and Load Percentage
-- **☀️ PV Panel Status**
-  - Daily, Monthly, Yearly, and Total Electricity Generation (kWh)
-  - PV1 & PV2 Voltages, Currents, Wattage, and PV Temperatures
-- **⚙️ Advanced Device Settings ("More" tab)**
-  - Dozens of configuration points including Working Mode (SBU, UTI, etc.), Charging Priority, Output Frequencies
-  - Fan Speeds, Warning Lights, Hardware Switches (AC Charging, Main Output Relay)
-  - Customizable thresholds (Float Charging Voltage, Low Battery Alarm, Overvoltage Shutdown)
-  - Diagnostic booleans (Abnormal Fan Speed, EEPROM errors, Machine Over Temperature)
+1. В Home Assistant перейдите в **Настройки → Дополнения → Магазин дополнений**.
+2. Нажмите **⋮** (в правом верхнем углу) → **Репозитории**.
+3. Добавьте URL вашего репозитория и нажмите **Добавить**.
+4. Найдите в списке **Siseli Inverter Bridge**, нажмите **Установить**.
 
 ---
 
-## ❓ Compatibility
+## Конфигурация
 
-Tested on:
+Перейдите на вкладку **Конфигурация** дополнения и укажите параметры вашей сети:
 
-- RWB1
-- PowMr variants
-- Taico variants
+```yaml
+INVERTER_IP: "192.168.0.216"         # Статический IP Wi-Fi-донгла инвертора
+ROUTER_IP: "192.168.0.1"             # IP-адрес вашего роутера (шлюза)
+TARGET_HOST: "8.212.18.157"          # IP MQTT-брокера облака Siseli
+TARGET_PORT: 1883
+AUTO_INTERCEPT: true                 # Включить автоматический ARP-перехват
+FORWARD_ALL_INVERTER_TRAFFIC: true   # Обязательно true для прохождения DNS (UDP:53) и HTTP (TCP:80)
+LOCAL_TELEMETRY_SOURCE: "127.0.0.2"  # Заглушка валидного IPv4 (если не используется внешний UDP-скрипт)
+MQTT_HOST: "core-mosquitto"
+MQTT_PORT: 1883
+MQTT_USER: ""                        # Логин MQTT (если используется)
+MQTT_PASSWORD: ""                    # Пароль MQTT (если используется)
+DEVICE_NAME: "Inverter 1"
+MANUFACTURER: "PowMr"
+DEBUG_FLAGS: []                      # Для повседневной работы 24/7 оставьте пустым
+```
 
-_Note: It may work out-of-the-box on other Siseli-based devices listed in the Supported Brands section._
-
----
-
-## 🧪 Troubleshooting
-
-**No data appearing in Home Assistant?**
-
-- **Check MQTT Connection:** Ensure your Mosquitto broker is running and the add-on logs show a successful connection.
-- **Verify Inverter IP:** Double-check that `INVERTER_IP` and `ROUTER_IP` are exactly correct in the configuration.
-- **Set `SNIFF_IFACE` explicitly:** auto-detection picks the wrong interface on hosts with several.
-- **Pin the MAC addresses:** fill in `INVERTER_MAC` and `ROUTER_MAC` rather than relying on discovery.
-- **Check the health line:** it reports the addresses actually seen, and any non-broker inverter packets that were dropped.
-- **Turn on the right diagnostics:** set **Debug Flags** to `blocks` and `unparsed_publish` and **Log Level** to `info`. If `unparsed_publish` produces output, the payload is arriving but the block layout is unrecognised — open an issue with those lines.
-- **If ARP interception is blocked by your network:** use switch port mirroring (SPAN) toward the Home Assistant host and set `AUTO_INTERCEPT` to `false`.
-
-**After upgrading, I see duplicate or stale entities in Home Assistant**
-
-This is handled automatically from 2.6.1. On the first start after an upgrade the
-bridge clears retained discovery messages left behind by earlier versions that grouped
-sensors differently, so no manual broker cleanup is needed. The **Clean Up Stale
-Entities** option controls it if you ever need to turn it off.
-
-**Some sensors show "Unknown"**
-
-From 2.6.0 the bridge publishes a value only when it decoded one from your inverter.
-Around 38 sensors — the fault indicators, the BMS alarm flags, `Mode` and the light
-statuses — previously showed hardcoded values that were never read from the device, so
-they now read Unknown until a real decode exists for them. They are disabled by default
-on new installations.
-
-**PV Voltage, PV Current and PV Power all read zero**
-
-Expected on a single-string system: your array reports on the channel the inverter
-calls PV2, and the official app shows the same split. `Generation Power` sums both
-channels, so your totals are correct.
+> **Важно:** для круглосуточной работы в режиме 3-секундного опроса оставьте список `DEBUG_FLAGS` пустым (`[]`), чтобы журнал дополнения не раздувался. Для диагностики при необходимости можно временно включить флаг `packets` или `mqtt_payload_preview`.
 
 ---
 
+## Архитектура проекта
+
+* `siseli_bridge/src/siseli_bridge/core.py` — главный цикл: ARP-спуфинг (`ArpSpoofer`), сниффер пакетов (`AsyncSniffer`), декодирование Modbus-блоков `4501` / `4546`, планировщик 3-секундных RPC-запросов и обработчик команд управления из HA.
+* `siseli_bridge/src/siseli_bridge/tcp_injector.py` — движок прозрачной TCP-инъекции (`MqttTcpInjector`): отслеживание `SEQ`/`ACK` живого соединения, сборка MQTT `PUBLISH` для чтения (`i=513`) и записи регистров Modbus RTU `FC06` (`i=503` с расчётом CRC16), поглощение локальных `dev_rpc_reply`.
+* `siseli_bridge/src/siseli_bridge/mqtt.py` — интеграция с Home Assistant по MQTT Auto-Discovery (публикация сенсоров, бинарных сенсоров, элементов управления `switch`/`select` и приём команд `siseli/<DEVICE_ID>/control/+/set`).
+* `siseli_bridge/src/siseli_bridge/parsers.py` — разбор бинарных блоков телеметрии Siseli (`PS4Z`, `Sgx0`, `hIg6`, `yoMY`, `zsui`).
+* `siseli_bridge/src/siseli_bridge/sensors.py` — карта сенсоров, единиц измерения, иконок и групп устройств.
+
 ---
 
-## 📄 License
+## Отказ от ответственности
+
+Проект предназначен для локального мониторинга и управления собственным оборудованием. Изменение уставок инвертора через Modbus выполняется на ваш страх и риск; не изменяйте параметры зарядки и выходного напряжения без сверки с паспортом вашего аккумулятора и инвертора.
+
 
 MIT License. Free to use and modify.
