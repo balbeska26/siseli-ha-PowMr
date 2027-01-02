@@ -100,7 +100,7 @@ class MqttTcpInjector:
         if self.srv_to_inv_offset != 0 or self.inv_to_srv_offset != 0:
             tcp.seq = (int(tcp.seq) - self.inv_to_srv_offset) & 0xFFFFFFFF
             if flags & 0x10:
-                tcp.ack = (int(tcp.ack) - self.srv_to_srv_adj()) & 0xFFFFFFFF
+                tcp.ack = (int(tcp.ack) - self.srv_to_inv_offset) & 0xFFFFFFFF
             del ip.chksum
             del tcp.chksum
 
