@@ -1,0 +1,89 @@
+type: vertical-stack
+cards:
+  - type: entities
+    title: ? PowMr 4.2 kW — Статус
+    show_header_toggle: false
+    entities:
+      - entity: sensor.powmr_inverter_rwb1_inverter_status
+        name: Режим работы
+        icon: mdi:solar-power-variant
+      - entity: sensor.powmr_inverter_rwb1_fault_description
+        name: Состояние ошибок
+        icon: mdi:alert-circle-check-outline
+      - entity: sensor.powmr_inverter_rwb1_output_source_priority
+        name: Приоритет выхода (P01)
+        icon: mdi:source-branch
+      - entity: binary_sensor.powmr_inverter_rwb1_grid_available
+        name: Внешняя сеть 220В
+      - entity: binary_sensor.powmr_inverter_rwb1_mains_connected
+        name: Сеть подключена
+        icon: mdi:transmission-tower
+      - entity: binary_sensor.powmr_inverter_rwb1_ac_active
+        name: AC выход активен
+        icon: mdi:power-plug
+      - entity: binary_sensor.powmr_inverter_rwb1_on_battery
+        name: Работа от АКБ
+        icon: mdi:battery-charging
+      - entity: binary_sensor.powmr_inverter_rwb1_load_enabled
+        name: Нагрузка включена
+        icon: mdi:power
+      - entity: binary_sensor.powmr_inverter_rwb1_pv_working
+        name: PV генерация активна
+        icon: mdi:white-balance-sunny
+      - entity: binary_sensor.powmr_inverter_rwb1_mppt_charge_active
+        name: MPPT заряд активен
+        icon: mdi:solar-panel
+      - entity: sensor.powmr_inverter_rwb1_solar_coverage
+        name: Покрытие нагрузки солнцем
+
+  - type: horizontal-stack
+    cards:
+      - type: gauge
+        entity: sensor.powmr_inverter_rwb1_pv_total_power
+        name: Солнце (PV)
+        unit: Вт
+        min: 0
+        max: 4200
+        severity:
+          green: 500
+          yellow: 100
+          red: 0
+      - type: gauge
+        entity: sensor.powmr_inverter_rwb1_load_active_power
+        name: Нагрузка
+        unit: Вт
+        min: 0
+        max: 4200
+        severity:
+          green: 0
+          yellow: 2500
+          red: 3600
+
+  - type: entities
+    title: ?? Солнечные панели, Сеть и Выход
+    show_header_toggle: false
+    entities:
+      - entity: sensor.powmr_inverter_rwb1_pv_voltage
+        name: Напряжение PV
+      - entity: sensor.powmr_inverter_rwb1_pv_current
+        name: Ток PV
+      - entity: sensor.powmr_inverter_rwb1_pv_power
+        name: Мощность PV
+      - entity: sensor.powmr_inverter_rwb1_grid_voltage
+        name: Напряжение сети (вход)
+      - entity: sensor.powmr_inverter_rwb1_grid_frequency
+        name: Частота сети
+      - entity: sensor.powmr_inverter_rwb1_grid_import_power
+        name: Потребление от сети (оценка)
+      - entity: sensor.powmr_inverter_rwb1_grid_export_power
+        name: Отдача в сеть / излишки (оценка)
+      - entity: sensor.powmr_inverter_rwb1_output_voltage
+        name: Выходное напряжение
+      - entity: sensor.powmr_inverter_rwb1_output_frequency
+        name: Выходная частота
+      - entity: sensor.powmr_inverter_rwb1_load_active_power
+        name: Активная мощность нагрузки
+      - entity: sensor.powmr_inverter_rwb1_load_apparent_power
+        name: Полная мощность нагрузки
+      - entity: sensor.powmr_inverter_rwb1_load_percentage
+        name: Загрузка инвертора
