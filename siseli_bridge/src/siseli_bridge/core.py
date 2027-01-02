@@ -29,10 +29,12 @@ from .loggers import log, log_kv, log_payload_preview
 from .sensors import SENSORS
 from . import state as _state
 from .mqtt import (
+    OUTPUT_SOURCE_OPTIONS,
     client,
     publish_availability,
     publish_grouped_state,
     publish_sensor_discovery,
+    register_control_handler,
     set_local_telemetry_available,
     set_temperature_telemetry_available,
     start_mqtt,
@@ -237,7 +239,10 @@ def publish_powmr_live_block(address: int, values: list[int]) -> None:
                 2: "Only Solar (OSO)",
             }.get(values[35], f"Code {values[35]} (variant)"),
             "working_mode": {
-                0: "Utility first (USB)", 1: "Solar first (SUB)", 2: "SBU priority",
+                0: "Utility first (USB)",
+                1: "Solar first (SUB)",
+                2: "SBU priority",
+                3: "MKS",
             }.get(values[36], f"Code {values[36]} (variant)"),
             "mains_input_range": {
                 0: "Appliances (90-280 VAC)", 1: "UPS (170-280 VAC)",
@@ -700,6 +705,46 @@ def packet_callback(pkt) -> None:
             except Exception as exc:
                 log(f"[FWD ERROR] router->inverter {exc}", level="error")
 
+def handle_ha_control_command(control_name: str, command_value: str) -> None:
+    reg_val: Optional[tuple[int, int]] = None
+    state_optimistic: dict[str, object] = {}
+
+    if control_name == "lcd_backlight":
+        val = 1 if command_value.upper() == "ON" else 0
+        reg_val = (5004, val)
+        state_optimistic["lcd_back_lighting"] = "On" if val else "Off"
+    elif control_name == "rgb_led":
+        val = 1 if command_value.upper() == "ON" else 0
+        reg_val = (5036, val)
+        state_optimistic["led_pattern_switch"] = "On" if val else "Off"
+    elif control_name == "output_source_priority":
+        if command_value in OUTPUT_SOURCE_OPTIONS:
+            val = OUTPUT_SOURCE_OPTIONS.index(command_value)
+            reg_val = (5018, val)
+            state_optimistic["working_mode"] = command_value
+
+    if reg_val is None:
+        log(f"[CONTROL] Unknown command {control_name}={command_value}", level="warning")
+        return
+
+    res = tcp_injector.build_fc06_frame(reg_val[0], reg_val[1], INV_MAC, RTR_MAC)
+    if res is None:
+        log("[CONTROL] Cannot send FC06: TCP session with DTU is not active yet", level="warning")
+        return
+
+    frame, token = res
+    try:
+        send_layer2(frame, SNIFF_IFACE)
+        log(
+            f"[CONTROL] Sent FC06 reg={reg_val[0]} val={reg_val[1]} ({control_name}={command_value}, t={token})",
+            level="info",
+        )
+        if state_optimistic:
+            _state.update_state(state_optimistic)
+            publish_grouped_state(state_optimistic)
+    except Exception as exc:
+        log(f"[CONTROL ERROR] {exc}", level="error")
+
 def rpc_injector_loop() -> None:
     while _state.RUNNING:
         time.sleep(5)
@@ -844,6 +889,7 @@ if __name__ == "__main__":
     for key in SENSORS.keys():
         _state.LAST_STATE.setdefault(key, None)
 
+    register_control_handler(handle_ha_control_command)
     start_mqtt()
     threading.Thread(target=local_telemetry_listener, daemon=True).start()
 
@@ -879,3 +925,4 @@ if __name__ == "__main__":
         pass
     finally:
         shutdown()
+
