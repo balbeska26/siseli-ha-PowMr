@@ -35,9 +35,7 @@ LOCAL_LIVE_SENSOR_KEYS = {
     "maximum_total_charging_current_a", "output_set_voltage",
     "max_utility_charge_current_a", "return_to_mains_mode_voltage_v",
     "return_to_battery_mode_voltage_v",
-    # Derived from measured voltages in the 4501 block, so they belong to the
-    # live-telemetry availability group rather than the 4546 status group.
-    "grid_active", "load_enabled",
+    "grid_active", "load_enabled", "led_pattern_switch",
 }
 TEMPERATURE_SENSOR_KEYS = {
     "inverter_temperature_c", "charger_status", "on_battery",
@@ -152,10 +150,6 @@ def publish_sensor_discovery(key: str) -> None:
         "unique_id": f"{group_device_id}_{key}",
         "state_topic": state_topic_for_group(group),
         "value_template": f"{{{{ value_json.{key} }}}}",
-        # Every entity points at the single last-will topic. paho supports exactly
-        # one will, so per-group availability meant a broker-detected disconnect
-        # marked only the 12 main-group entities unavailable while the other ~191
-        # kept showing their last values as though they were live.
         "availability_topic": AVAILABILITY_TOPIC,
         "payload_available": "online",
         "payload_not_available": "offline",
@@ -177,9 +171,6 @@ def publish_sensor_discovery(key: str) -> None:
         payload.pop("payload_not_available")
         payload["availability"] = [
             {
-                # The bridge has one MQTT last-will, so every entity must watch
-                # the same bridge-level availability topic even when its state is
-                # published on a logical subgroup topic.
                 "topic": AVAILABILITY_TOPIC,
                 "payload_available": "online",
                 "payload_not_available": "offline",
@@ -203,16 +194,11 @@ def publish_sensor_discovery(key: str) -> None:
     if "enabled_by_default" in meta:
         payload["enabled_by_default"] = bool(meta["enabled_by_default"])
     if EXPIRE_AFTER_SEC:
-        # Backstop for the watchdog itself dying. Every publish rewrites all groups
-        # from one snapshot, so no group can expire while telemetry is flowing.
         payload["expire_after"] = EXPIRE_AFTER_SEC
 
     client.publish(topic, json.dumps(payload), retain=True)
     _state.PUBLISHED_SENSOR_KEYS.add(key)
-
-
 def clear_sensor_discovery(key: str) -> None:
-    """Remove a retained entity definition that has no validated state."""
     if key not in SENSORS:
         return
     client.publish(discovery_topic_for_key(key), "", retain=True)
@@ -239,24 +225,11 @@ def publish_discovery() -> None:
 
 
 def publish_availability(online: bool) -> None:
-    """Set the single availability topic that every entity references."""
     client.publish(AVAILABILITY_TOPIC, "online" if online else "offline", retain=True)
 
 
 def stale_discovery_topics(device_id=None) -> set:
-    """Discovery topics this configuration will never publish to again.
-
-    A key's group is baked into both the discovery topic and the unique_id, so when
-    the grouping changed (v2.5.21 moved the calculated sensors onto the main device)
-    the old retained config stayed on the broker and Home Assistant kept the orphan
-    entity alive alongside the new one, frozen at its last value.
-
-    Scope is deliberately narrow: regrouping orphans only. Every sensor that is still
-    declared keeps its config, including the ones with no decode path.
-    """
     target = device_id or DEVICE_ID
-    # Built from the real mapping: "main" maps to the bare device id, so a literal
-    # "<id>_main" is a topic no version has ever written and must not be swept.
     group_ids = {
         target if group == "main" else "%s_%s" % (target, group)
         for group in SENSOR_GROUP_TITLES
@@ -286,13 +259,6 @@ def _read_discovery_marker() -> Dict[str, object]:
 
 
 def cleanup_stale_discovery() -> int:
-    """Clear retained discovery configs orphaned by a regrouping or a rename.
-
-    Idempotent and gated by a marker file so it runs once rather than on every
-    reconnect. The marker lives outside state.json, because that file is merged
-    wholesale into LAST_STATE at boot and any key added here would be republished as
-    though it were a sensor reading.
-    """
     if not DISCOVERY_CLEANUP or _state.DISCOVERY_CLEANED:
         return 0
 
@@ -311,7 +277,6 @@ def cleanup_stale_discovery() -> int:
     if previous_id and previous_id != DEVICE_ID:
         topics |= stale_discovery_topics(previous_id)
 
-    # Availability topics from before every entity shared one.
     legacy_availability = {
         availability_topic_for_group(group) for group in SENSOR_GROUP_TITLES
     } - {AVAILABILITY_TOPIC}
@@ -338,10 +303,6 @@ def cleanup_stale_discovery() -> int:
 
 
 def publish_grouped_state(state_payload: Dict[str, object]) -> None:
-    # A retained MQTT topic is shared by every sensor in a logical group. A
-    # partial JSON update would therefore make templates for omitted keys render
-    # blank in Home Assistant. Republish the complete cached state for only the
-    # groups touched by this update.
     touched_groups = {
         get_sensor_group(key)
         for key, value in state_payload.items()
@@ -381,16 +342,121 @@ def set_temperature_telemetry_available(available: bool) -> None:
     )
 
 
+CONTROL_COMMAND_PREFIX = f"siseli/{DEVICE_ID}/control"
+CONTROL_COMMAND_HANDLER = None
+
+OUTPUT_SOURCE_OPTIONS = [
+    "Utility first (USB)",
+    "Solar first (SUB)",
+    "SBU priority",
+    "MKS",
+]
+
+
+def register_control_handler(handler) -> None:
+    global CONTROL_COMMAND_HANDLER
+    CONTROL_COMMAND_HANDLER = handler
+
+
+def publish_control_discovery() -> None:
+    settings_device = device_info("settings")
+    settings_group_id = device_id_for_group("settings")
+    settings_state_topic = state_topic_for_group("settings")
+
+    avail = [
+        {"topic": AVAILABILITY_TOPIC, "payload_available": "online", "payload_not_available": "offline"},
+        {"topic": LOCAL_TELEMETRY_AVAILABILITY_TOPIC, "payload_available": "online", "payload_not_available": "offline"},
+    ]
+
+    # 1. LCD Backlight (FC06 reg 5004)
+    lcd_payload = {
+        "name": display_sensor_name("LCD Backlight"),
+        "unique_id": f"{settings_group_id}_ctrl_lcd_backlight",
+        "state_topic": settings_state_topic,
+        "value_template": "{{ 'ON' if value_json.lcd_back_lighting == 'On' else 'OFF' }}",
+        "command_topic": f"{CONTROL_COMMAND_PREFIX}/lcd_backlight/set",
+        "payload_on": "ON",
+        "payload_off": "OFF",
+        "state_on": "ON",
+        "state_off": "OFF",
+        "availability": avail,
+        "availability_mode": "all",
+        "device": settings_device,
+        "icon": "mdi:television-ambient-light",
+        "entity_category": "config",
+    }
+    client.publish(
+        f"{MQTT_DISCOVERY_PREFIX}/switch/{settings_group_id}/ctrl_lcd_backlight/config",
+        json.dumps(lcd_payload),
+        retain=True,
+    )
+
+    # 2. RGB LED Light (FC06 reg 5036)
+    rgb_payload = {
+        "name": display_sensor_name("RGB LED Light"),
+        "unique_id": f"{settings_group_id}_ctrl_rgb_led",
+        "state_topic": settings_state_topic,
+        "value_template": "{{ 'ON' if value_json.led_pattern_switch == 'On' else 'OFF' }}",
+        "command_topic": f"{CONTROL_COMMAND_PREFIX}/rgb_led/set",
+        "payload_on": "ON",
+        "payload_off": "OFF",
+        "state_on": "ON",
+        "state_off": "OFF",
+        "availability": avail,
+        "availability_mode": "all",
+        "device": settings_device,
+        "icon": "mdi:led-strip-variant",
+        "entity_category": "config",
+    }
+    client.publish(
+        f"{MQTT_DISCOVERY_PREFIX}/switch/{settings_group_id}/ctrl_rgb_led/config",
+        json.dumps(rgb_payload),
+        retain=True,
+    )
+
+    # 3. Output Source Priority P01 (FC06 reg 5018)
+    prio_payload = {
+        "name": display_sensor_name("Output Source Priority"),
+        "unique_id": f"{settings_group_id}_ctrl_output_source_priority",
+        "state_topic": settings_state_topic,
+        "value_template": "{{ value_json.working_mode }}",
+        "command_topic": f"{CONTROL_COMMAND_PREFIX}/output_source_priority/set",
+        "options": OUTPUT_SOURCE_OPTIONS,
+        "availability": avail,
+        "availability_mode": "all",
+        "device": settings_device,
+        "icon": "mdi:transmission-tower-export",
+        "entity_category": "config",
+    }
+    client.publish(
+        f"{MQTT_DISCOVERY_PREFIX}/select/{settings_group_id}/ctrl_output_source_priority/config",
+        json.dumps(prio_payload),
+        retain=True,
+    )
+
+
+def on_message(_client, _userdata, msg) -> None:
+    try:
+        topic = msg.topic
+        payload = msg.payload.decode("utf-8", errors="ignore").strip()
+        if not topic.startswith(f"{CONTROL_COMMAND_PREFIX}/"):
+            return
+        control_name = topic[len(CONTROL_COMMAND_PREFIX) + 1 :].split("/")[0]
+        if CONTROL_COMMAND_HANDLER is not None:
+            CONTROL_COMMAND_HANDLER(control_name, payload)
+    except Exception as exc:
+        log_error_always(f"[HA MQTT ERROR] on_message failed: {exc}")
+
+
 def on_connect(_client, _userdata, _flags, rc, _properties=None):
-    # paho does not suppress callback exceptions: anything escaping here propagates
-    # out of loop_forever and kills the network thread, after which publish() queues
-    # into a dead loop and the bridge goes silent with nothing in the log.
     try:
         code = int(rc) if rc is not None else -1
         if code == 0:
             log(f"[HA MQTT] Connected to {MQTT_HOST}:{MQTT_PORT}", level="info")
             cleanup_stale_discovery()
             publish_discovery()
+            publish_control_discovery()
+            client.subscribe(f"{CONTROL_COMMAND_PREFIX}/+/set")
             set_local_telemetry_available(LOCAL_TELEMETRY_AVAILABLE)
             set_temperature_telemetry_available(TEMPERATURE_TELEMETRY_AVAILABLE)
             snapshot = _state.snapshot_state()
@@ -413,6 +479,7 @@ def on_disconnect(_client, _userdata, rc, _properties=None):
 
 client.on_connect = on_connect
 client.on_disconnect = on_disconnect
+client.on_message = on_message
 
 
 def start_mqtt() -> None:
@@ -421,3 +488,4 @@ def start_mqtt() -> None:
         client.loop_start()
     except Exception as exc:
         log(f"[HA MQTT ERROR] {exc}", level="error")
+
