@@ -37,11 +37,6 @@ from .mqtt import (
     set_temperature_telemetry_available,
     start_mqtt,
 )
-from .mqtt_proxy import (
-    disable_iptables_redirect,
-    enable_iptables_redirect,
-    start_mqtt_proxy,
-)
 from .parsers import (
     SEEN_MQTT_TOPICS,
     SolarParser,
@@ -51,19 +46,19 @@ from .parsers import (
     mqtt_type_name,
     reset_flow,
 )
+from .tcp_injector import MqttTcpInjector
 from .version import __version__ as VERSION
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 logging.getLogger("scapy.runtime").setLevel(logging.ERROR)
 
-PROXY_LISTEN_PORT = 18830
-
+tcp_injector = MqttTcpInjector()
+INJECT_INTERVAL_SEC = 170
 
 def norm_mac(mac: Optional[str]) -> Optional[str]:
     if not mac:
         return None
     return mac.strip().lower().replace("-", ":")
-
 
 def send_layer2(frame, iface: Optional[str] = None) -> None:
     if iface:
@@ -71,13 +66,11 @@ def send_layer2(frame, iface: Optional[str] = None) -> None:
     else:
         sendp(frame, verbose=False)
 
-
 INV_MAC: Optional[str] = None
 RTR_MAC: Optional[str] = None
 sniffer: Optional[AsyncSniffer] = None
 
 from .config import STATE_CACHE_FILE
-
 
 ENERGY_COUNTER_KEYS = (
     "c_battery_charge_energy_kwh",
@@ -87,10 +80,7 @@ ENERGY_COUNTER_KEYS = (
 
 GRID_IMPORT_DEADBAND_STEPS = 4.0
 
-
 def load_cached_state(path: str = STATE_CACHE_FILE) -> None:
-    """Restore LAST_STATE from disk. Called from __main__ after validate_config(),
-    which is what creates the /data directory."""
     try:
         if os.path.exists(path):
             with open(path, "r") as f:
@@ -123,10 +113,8 @@ def load_cached_state(path: str = STATE_CACHE_FILE) -> None:
     except Exception as e:
         log(f"[CACHE] Error loading state: {e}", level="error")
 
-
 OWN_MAC: Optional[str] = None
 DROPPED_NON_TARGET = {}
-
 
 def resolve_own_mac() -> Optional[str]:
     global OWN_MAC
@@ -137,7 +125,6 @@ def resolve_own_mac() -> Optional[str]:
     except Exception:
         OWN_MAC = None
     return OWN_MAC
-
 
 KNOWN_INVERTER_MACS = set()
 KNOWN_ROUTER_MACS = set()
@@ -302,9 +289,7 @@ def publish_powmr_live_block(address: int, values: list[int]) -> None:
             publish_sensor_discovery(key)
     publish_grouped_state(state_update)
     log_kv("[MODBUS LIVE TELEMETRY]", address=address, values=state_update)
-
 def _siseli_json(payload: bytes) -> Optional[dict]:
-    """Decode a Siseli MQTT payload, which may have a leading NUL byte."""
     start = payload.find(b"{")
     end = payload.rfind(b"}")
     if start < 0 or end < start:
@@ -315,7 +300,6 @@ def _siseli_json(payload: bytes) -> Optional[dict]:
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
 
-
 def _modbus_crc(data: bytes) -> int:
     crc = 0xFFFF
     for byte in data:
@@ -324,16 +308,13 @@ def _modbus_crc(data: bytes) -> int:
             crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
     return crc
 
-
 def _valid_modbus_frame(frame: bytes) -> bool:
     return len(frame) >= 4 and _modbus_crc(frame[:-2]) == int.from_bytes(frame[-2:], "little")
-
 
 def _decode_live_register(data: bytes) -> int:
     if len(data) != 2:
         raise ValueError("a register must contain exactly two bytes")
     return int.from_bytes(data, "little")
-
 
 def _persist_modbus_registers() -> None:
     try:
@@ -341,7 +322,6 @@ def _persist_modbus_registers() -> None:
             json.dump(MODBUS_REGISTERS, file, sort_keys=True)
     except OSError as exc:
         log(f"[MODBUS CACHE ERROR] {exc}", level="error")
-
 
 def record_modbus_request(payload: bytes) -> None:
     message = _siseli_json(payload)
@@ -370,7 +350,6 @@ def record_modbus_request(payload: bytes) -> None:
     }
     PENDING_MODBUS[transaction] = request
     log_kv("[MODBUS REQUEST]", transaction=transaction, **request)
-
 
 def record_modbus_response(payload: bytes) -> None:
     message = _siseli_json(payload)
@@ -419,7 +398,6 @@ def record_modbus_response(payload: bytes) -> None:
         log_kv("[MODBUS REGISTER]", transaction=transaction, address=key, value=value)
     _persist_modbus_registers()
     publish_powmr_live_block(request["address"], register_values)
-
 
 def accept_local_telemetry_datagram(payload: bytes, source_ip: str) -> bool:
     if source_ip != LOCAL_TELEMETRY_SOURCE:
@@ -472,7 +450,6 @@ def accept_local_telemetry_datagram(payload: bytes, source_ip: str) -> bool:
     log_kv("[LOCAL TELEMETRY]", source=source_ip, address=address, registers=len(registers))
     return True
 
-
 def local_telemetry_listener() -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
         listener.bind(("0.0.0.0", LOCAL_TELEMETRY_PORT))
@@ -493,7 +470,6 @@ def local_telemetry_listener() -> None:
                 return
             if not accept_local_telemetry_datagram(payload, peer[0]):
                 log_kv("[LOCAL TELEMETRY REJECTED]", source=peer[0], bytes=len(payload))
-
 
 class ArpSpoofer:
     def resolve_macs(self) -> None:
@@ -532,7 +508,6 @@ class ArpSpoofer:
 
             time.sleep(2)
 
-
 arp_spoofer = ArpSpoofer()
 
 TCP_FIN = 0x01
@@ -540,30 +515,93 @@ TCP_SYN = 0x02
 TCP_RST = 0x04
 TCP_ACK = 0x10
 
+def handle_inverter_tcp_packet(pkt) -> bool:
+    """Returns True if packet should be forwarded to the cloud, False if absorbed."""
+    flow_key = (pkt[IP].src, int(pkt[TCP].sport), pkt[IP].dst, int(pkt[TCP].dport))
+    flags = int(pkt[TCP].flags)
 
-def handle_proxy_dtu_publish(topic: str, publish_payload: bytes) -> None:
-    """Process MQTT PUBLISH packets arriving from the transparent MITM proxy."""
-    count = SEEN_MQTT_TOPICS.get(topic, 0) + 1
-    SEEN_MQTT_TOPICS[topic] = count
-    if LOG_MQTT_TOPICS:
-        log_kv("[MQTT TOPIC]", topic=topic, seen_count=count, payload_len=len(publish_payload))
-    if LOG_PACKETS:
-        log(f"[MQTT PUBLISH] topic={topic} payload_len={len(publish_payload)}")
-    if publish_payload and LOG_MQTT_PAYLOAD_PREVIEW:
-        log_payload_preview("[MQTT PAYLOAD]", publish_payload, topic=topic)
-    if publish_payload:
-        record_modbus_response(publish_payload)
-        SolarParser.parse_payload(publish_payload, source_topic=topic)
+    if flags & TCP_RST or flags & TCP_FIN:
+        drop_flow(flow_key)
+        return True
+    if (flags & TCP_SYN) and not (flags & TCP_ACK):
+        reset_flow(flow_key, initial_seq=int(pkt[TCP].seq) + 1)
+        return True
 
+    if Raw not in pkt:
+        return True
 
-def handle_proxy_cloud_publish(topic: str, publish_payload: bytes) -> None:
-    if LOG_VERBOSE:
-        log(f"[MQTT CLOUD PUBLISH] topic={topic} payload_len={len(publish_payload)}")
-    if publish_payload and LOG_MQTT_PAYLOAD_PREVIEW:
-        log_payload_preview("[MQTT CLOUD PAYLOAD]", publish_payload, topic=topic)
-    if publish_payload:
-        record_modbus_request(publish_payload)
+    payload = bytes(pkt[Raw].load)
+    if not payload:
+        return True
 
+    seq = int(pkt[TCP].seq)
+    packets = append_stream_data(flow_key, seq, payload)
+    if not packets:
+        return True
+
+    absorb = False
+    for packet in packets:
+        if LOG_PACKETS:
+            ptype = mqtt_type_name(packet[0])
+            log(
+                f"[MQTT PACKET] {pkt[IP].src}:{int(pkt[TCP].sport)} -> "
+                f"{pkt[IP].dst}:{int(pkt[TCP].dport)} type={ptype} len={len(packet)} "
+                f"first16={packet[:16].hex()}"
+            )
+
+        if ((packet[0] >> 4) & 0x0F) == 3:
+            topic, publish_payload = extract_publish_payload(packet)
+            if topic is not None:
+                tcp_injector.learn_dtu_from_topic(topic)
+                count = SEEN_MQTT_TOPICS.get(topic, 0) + 1
+                SEEN_MQTT_TOPICS[topic] = count
+                if LOG_MQTT_TOPICS:
+                    log_kv("[MQTT TOPIC]", topic=topic, seen_count=count, payload_len=len(publish_payload or b""))
+
+            if tcp_injector.is_our_rpc_reply(topic, publish_payload):
+                log("[TCP INJECTOR] Intercepted local RPC ACK from DTU; absorbed from cloud", level="info")
+                absorb = True
+                continue
+
+            if LOG_PACKETS and topic is not None:
+                log(f"[MQTT PUBLISH] topic={topic} payload_len={len(publish_payload or b'')}")
+            if publish_payload and LOG_MQTT_PAYLOAD_PREVIEW:
+                log_payload_preview("[MQTT PAYLOAD]", publish_payload, topic=topic)
+            if publish_payload:
+                record_modbus_response(publish_payload)
+                SolarParser.parse_payload(publish_payload, source_topic=topic)
+
+    return not absorb
+
+def handle_cloud_tcp_packet(pkt) -> None:
+    if Raw not in pkt:
+        return
+
+    payload = bytes(pkt[Raw].load)
+    if not payload:
+        return
+
+    flow_key = (pkt[IP].src, int(pkt[TCP].sport), pkt[IP].dst, int(pkt[TCP].dport))
+    seq = int(pkt[TCP].seq)
+    packets = append_stream_data(flow_key, seq, payload)
+
+    for packet in packets:
+        if LOG_VERBOSE:
+            ptype = mqtt_type_name(packet[0])
+            log(
+                f"[MQTT CLOUD PACKET] {pkt[IP].src}:{int(pkt[TCP].sport)} -> "
+                f"{pkt[IP].dst}:{int(pkt[TCP].dport)} type={ptype} len={len(packet)} "
+                f"first16={packet[:16].hex()}"
+            )
+
+        if ((packet[0] >> 4) & 0x0F) == 3:
+            topic, publish_payload = extract_publish_payload(packet)
+            if LOG_VERBOSE and topic is not None:
+                log(f"[MQTT CLOUD PUBLISH] topic={topic} payload_len={len(publish_payload or b'')}")
+            if publish_payload and LOG_MQTT_PAYLOAD_PREVIEW:
+                log_payload_preview("[MQTT CLOUD PAYLOAD]", publish_payload, topic=topic)
+            if publish_payload:
+                record_modbus_request(publish_payload)
 
 def packet_callback(pkt) -> None:
     global INV_MAC, RTR_MAC, LAST_PACKET_TS
@@ -599,7 +637,24 @@ def packet_callback(pkt) -> None:
             KNOWN_INVERTER_MACS.add(src_mac)
 
         if TCP in pkt and dst_ip == TARGET_HOST and int(pkt[TCP].dport) == TARGET_PORT:
-            # Handled by iptables REDIRECT -> transparent MQTT MITM proxy
+            should_forward = True
+            try:
+                should_forward = handle_inverter_tcp_packet(pkt)
+            except Exception as exc:
+                log(f"[TCP PARSE ERROR] {exc}", level="error")
+
+            if AUTO_INTERCEPT and RTR_MAC:
+                try:
+                    fwd_cloud, local_ack = tcp_injector.observe_inverter_packet(
+                        pkt, absorb_reply=not should_forward
+                    )
+                    if local_ack is not None:
+                        send_layer2(local_ack, SNIFF_IFACE)
+                    if fwd_cloud:
+                        fwd_pkt = Ether(dst=RTR_MAC) / pkt[IP]
+                        send_layer2(fwd_pkt, SNIFF_IFACE)
+                except Exception as exc:
+                    log(f"[FWD ERROR] inverter->router {exc}", level="error")
             return
 
         proto = "TCP" if TCP in pkt else ("UDP" if UDP in pkt else "OTHER")
@@ -623,10 +678,49 @@ def packet_callback(pkt) -> None:
         if src_mac:
             KNOWN_ROUTER_MACS.add(src_mac)
 
+        if TCP in pkt and src_ip == TARGET_HOST and int(pkt[TCP].sport) == TARGET_PORT:
+            try:
+                handle_cloud_tcp_packet(pkt)
+            except Exception as exc:
+                log(f"[CLOUD TCP PARSE ERROR] {exc}", level="error")
+
+            if AUTO_INTERCEPT and INV_MAC:
+                try:
+                    tcp_injector.observe_server_packet(pkt)
+                    fwd_pkt = Ether(dst=INV_MAC) / pkt[IP]
+                    send_layer2(fwd_pkt, SNIFF_IFACE)
+                except Exception as exc:
+                    log(f"[FWD ERROR] router->inverter {exc}", level="error")
+            return
+
+        if AUTO_INTERCEPT and INV_MAC:
+            try:
+                fwd_pkt = Ether(dst=INV_MAC) / pkt[IP]
+                send_layer2(fwd_pkt, SNIFF_IFACE)
+            except Exception as exc:
+                log(f"[FWD ERROR] router->inverter {exc}", level="error")
+
+def rpc_injector_loop() -> None:
+    while _state.RUNNING:
+        time.sleep(5)
+        if not AUTO_INTERCEPT or not INV_MAC or not RTR_MAC:
+            continue
+        if not tcp_injector.active or not tcp_injector.dtu_id:
+            continue
+        if time.time() - tcp_injector.last_inject_ts < INJECT_INTERVAL_SEC:
+            continue
+
+        res = tcp_injector.build_injected_frame(INV_MAC, RTR_MAC)
+        if res is not None:
+            frame, token = res
+            try:
+                send_layer2(frame, SNIFF_IFACE)
+                log(f"[TCP INJECTOR] Sent 3s poll RPC to DTU={tcp_injector.dtu_id} (t={token})", level="info")
+            except Exception as exc:
+                log(f"[TCP INJECTOR ERROR] {exc}", level="error")
 
 PROCESS_START_TS = time.time()
 _AVAILABILITY_ONLINE = True
-
 
 def telemetry_is_fresh(now: Optional[float] = None) -> bool:
     now = now if now is not None else time.time()
@@ -634,7 +728,6 @@ def telemetry_is_fresh(now: Optional[float] = None) -> bool:
     if not last:
         return (now - PROCESS_START_TS) < TELEMETRY_TIMEOUT_SEC
     return (now - last) < TELEMETRY_TIMEOUT_SEC
-
 
 def availability_watchdog_tick(now: Optional[float] = None) -> Optional[bool]:
     global _AVAILABILITY_ONLINE
@@ -650,7 +743,6 @@ def availability_watchdog_tick(now: Optional[float] = None) -> Optional[bool]:
         level="info" if fresh else "warning",
     )
     return fresh
-
 
 def health_logger() -> None:
     ticks = 0
@@ -679,7 +771,6 @@ def health_logger() -> None:
                 level="info",
             )
 
-
 def restore_arp() -> None:
     if not (AUTO_INTERCEPT and INV_MAC and RTR_MAC):
         return
@@ -700,7 +791,6 @@ def restore_arp() -> None:
     except Exception as exc:
         log(f"[ARP] Could not restore ARP caches: {exc}", level="error")
 
-
 def shutdown(*_args) -> None:
     global sniffer
 
@@ -715,7 +805,6 @@ def shutdown(*_args) -> None:
     except Exception:
         pass
 
-    disable_iptables_redirect(INVERTER_IP, TARGET_HOST, TARGET_PORT, PROXY_LISTEN_PORT)
     restore_arp()
 
     try:
@@ -729,7 +818,6 @@ def shutdown(*_args) -> None:
 
     log("[Bridge] Stopped")
 
-
 def log_startup_configuration() -> None:
     log(f"--- Siseli Inverter Bridge {VERSION} ---")
     log(f"[Config] INVERTER_IP={INVERTER_IP} ROUTER_IP={ROUTER_IP}")
@@ -742,11 +830,9 @@ def log_startup_configuration() -> None:
     log(f"[Config] SNIFF_IFACE={SNIFF_IFACE or 'auto'}")
     log(f"[Config] DEBUG_FLAGS={list(ACTIVE_DEBUG_FLAGS) or 'none'}")
 
-
 def install_signal_handlers() -> None:
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
-
 
 if __name__ == "__main__":
     from .config import validate_config
@@ -771,15 +857,7 @@ if __name__ == "__main__":
         RTR_MAC = norm_mac(ROUTER_MAC_CFG)
         log("[ARP] AUTO_INTERCEPT disabled; relying on existing network redirection")
 
-    enable_iptables_redirect(INVERTER_IP, TARGET_HOST, TARGET_PORT, PROXY_LISTEN_PORT)
-    start_mqtt_proxy(
-        cloud_host=TARGET_HOST,
-        cloud_port=TARGET_PORT,
-        listen_port=PROXY_LISTEN_PORT,
-        on_dtu_publish=handle_proxy_dtu_publish,
-        on_cloud_publish=handle_proxy_cloud_publish,
-    )
-
+    threading.Thread(target=rpc_injector_loop, daemon=True).start()
     threading.Thread(target=health_logger, daemon=True).start()
 
     sniff_kwargs = {
