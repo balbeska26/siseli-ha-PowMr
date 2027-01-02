@@ -346,10 +346,16 @@ CONTROL_COMMAND_PREFIX = f"siseli/{DEVICE_ID}/control"
 CONTROL_COMMAND_HANDLER = None
 
 OUTPUT_SOURCE_OPTIONS = [
-    "Utility first (USB)",
-    "Solar first (SUB)",
-    "SBU priority",
+    "USB",
+    "SUB",
+    "SBU",
     "MKS",
+]
+
+CHARGER_SOURCE_OPTIONS = [
+    "Solar first (CSO)",
+    "Solar and Utility (SNU)",
+    "Only Solar (OSO)",
 ]
 
 
@@ -359,78 +365,95 @@ def register_control_handler(handler) -> None:
 
 
 def publish_control_discovery() -> None:
-    settings_device = device_info("settings")
-    settings_group_id = device_id_for_group("settings")
-    settings_state_topic = state_topic_for_group("settings")
+    for old_plat, old_id in (
+        ("switch", "ctrl_lcd_backlight"),
+        ("switch", "ctrl_rgb_led"),
+        ("select", "ctrl_output_source_priority"),
+    ):
+        client.publish(f"{MQTT_DISCOVERY_PREFIX}/{old_plat}/{DEVICE_ID}_settings/{old_id}/config", "", retain=True)
+
+    diag_device = device_info("diagnostics")
+    diag_group_id = device_id_for_group("diagnostics")
+    diag_state_topic = state_topic_for_group("diagnostics")
 
     avail = [
         {"topic": AVAILABILITY_TOPIC, "payload_available": "online", "payload_not_available": "offline"},
         {"topic": LOCAL_TELEMETRY_AVAILABILITY_TOPIC, "payload_available": "online", "payload_not_available": "offline"},
     ]
 
-    # 1. LCD Backlight (FC06 reg 5004)
     lcd_payload = {
         "name": display_sensor_name("LCD Backlight"),
-        "unique_id": f"{settings_group_id}_ctrl_lcd_backlight",
-        "state_topic": settings_state_topic,
-        "value_template": "{{ 'ON' if value_json.lcd_back_lighting == 'On' else 'OFF' }}",
+        "unique_id": f"{diag_group_id}_ctrl_lcd_backlight",
         "command_topic": f"{CONTROL_COMMAND_PREFIX}/lcd_backlight/set",
         "payload_on": "ON",
         "payload_off": "OFF",
-        "state_on": "ON",
-        "state_off": "OFF",
+        "optimistic": True,
         "availability": avail,
         "availability_mode": "all",
-        "device": settings_device,
+        "device": diag_device,
         "icon": "mdi:television-ambient-light",
         "entity_category": "config",
     }
     client.publish(
-        f"{MQTT_DISCOVERY_PREFIX}/switch/{settings_group_id}/ctrl_lcd_backlight/config",
+        f"{MQTT_DISCOVERY_PREFIX}/switch/{diag_group_id}/ctrl_lcd_backlight/config",
         json.dumps(lcd_payload),
         retain=True,
     )
 
-    # 2. RGB LED Light (FC06 reg 5036)
     rgb_payload = {
         "name": display_sensor_name("RGB LED Light"),
-        "unique_id": f"{settings_group_id}_ctrl_rgb_led",
-        "state_topic": settings_state_topic,
-        "value_template": "{{ 'ON' if value_json.led_pattern_switch == 'On' else 'OFF' }}",
+        "unique_id": f"{diag_group_id}_ctrl_rgb_led",
         "command_topic": f"{CONTROL_COMMAND_PREFIX}/rgb_led/set",
         "payload_on": "ON",
         "payload_off": "OFF",
-        "state_on": "ON",
-        "state_off": "OFF",
+        "optimistic": True,
         "availability": avail,
         "availability_mode": "all",
-        "device": settings_device,
+        "device": diag_device,
         "icon": "mdi:led-strip-variant",
         "entity_category": "config",
     }
     client.publish(
-        f"{MQTT_DISCOVERY_PREFIX}/switch/{settings_group_id}/ctrl_rgb_led/config",
+        f"{MQTT_DISCOVERY_PREFIX}/switch/{diag_group_id}/ctrl_rgb_led/config",
         json.dumps(rgb_payload),
         retain=True,
     )
 
-    # 3. Output Source Priority P01 (FC06 reg 5018)
     prio_payload = {
         "name": display_sensor_name("Output Source Priority"),
-        "unique_id": f"{settings_group_id}_ctrl_output_source_priority",
-        "state_topic": settings_state_topic,
+        "unique_id": f"{diag_group_id}_ctrl_output_source_priority",
+        "state_topic": diag_state_topic,
         "value_template": "{{ value_json.working_mode }}",
         "command_topic": f"{CONTROL_COMMAND_PREFIX}/output_source_priority/set",
         "options": OUTPUT_SOURCE_OPTIONS,
         "availability": avail,
         "availability_mode": "all",
-        "device": settings_device,
+        "device": diag_device,
         "icon": "mdi:transmission-tower-export",
         "entity_category": "config",
     }
     client.publish(
-        f"{MQTT_DISCOVERY_PREFIX}/select/{settings_group_id}/ctrl_output_source_priority/config",
+        f"{MQTT_DISCOVERY_PREFIX}/select/{diag_group_id}/ctrl_output_source_priority/config",
         json.dumps(prio_payload),
+        retain=True,
+    )
+
+    chg_prio_payload = {
+        "name": display_sensor_name("Charger Source Priority"),
+        "unique_id": f"{diag_group_id}_ctrl_charger_source_priority",
+        "state_topic": diag_state_topic,
+        "value_template": "{{ value_json.charging_priority_order }}",
+        "command_topic": f"{CONTROL_COMMAND_PREFIX}/charger_source_priority/set",
+        "options": CHARGER_SOURCE_OPTIONS,
+        "availability": avail,
+        "availability_mode": "all",
+        "device": diag_device,
+        "icon": "mdi:battery-charging-medium",
+        "entity_category": "config",
+    }
+    client.publish(
+        f"{MQTT_DISCOVERY_PREFIX}/select/{diag_group_id}/ctrl_charger_source_priority/config",
+        json.dumps(chg_prio_payload),
         retain=True,
     )
 
@@ -488,4 +511,5 @@ def start_mqtt() -> None:
         client.loop_start()
     except Exception as exc:
         log(f"[HA MQTT ERROR] {exc}", level="error")
+
 
