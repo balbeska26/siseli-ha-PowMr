@@ -1,3 +1,4 @@
+import base64
 import json
 import random
 import string
@@ -5,6 +6,26 @@ import time
 from typing import Optional
 from scapy.all import Ether, IP, TCP, Raw  # type: ignore
 
+def _modbus_crc16(data: bytes) -> bytes:
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc.to_bytes(2, "little")
+
+def _encode_mqtt_remaining_length(length: int) -> bytes:
+    rl_bytes = bytearray()
+    x = length
+    while True:
+        d = x % 128
+        x //= 128
+        if x > 0:
+            d |= 0x80
+        rl_bytes.append(d)
+        if x == 0:
+            break
+    return bytes(rl_bytes)
 
 class MqttTcpInjector:
     def __init__(self) -> None:
@@ -55,7 +76,7 @@ class MqttTcpInjector:
     def observe_server_packet(self, pkt) -> None:
         ip, tcp = pkt[IP], pkt[TCP]
         flags = int(tcp.flags)
-        if flags & 0x05:  # FIN or RST
+        if flags & 0x05:
             self.reset()
             return
 
@@ -106,43 +127,16 @@ class MqttTcpInjector:
 
         return True, None
 
-    def _srv_to_srv_adj(self) -> int:
-        return self.srv_to_inv_offset
-
-    def build_injected_frame(self, inv_mac: Optional[str], rtr_mac: Optional[str]):
-        if not self.active or not self.dtu_id or not inv_mac or not rtr_mac:
-            return None
-
-        if len(self.injected_tokens) > 10:
+    def _wrap_rpc_frame(self, cmd: dict, inv_mac: str):
+        if len(self.injected_tokens) > 16:
             self.injected_tokens.clear()
-
-        token = "".join(random.choices(string.ascii_letters + string.digits, k=8))
-        sender = "".join(random.choices(string.ascii_letters + string.digits, k=9))
+        token = cmd["t"]
         self.injected_tokens.add(token)
 
         topic = f"dtu/{self.dtu_id}/sub/service/dev_rpc".encode("utf-8")
-        cmd = {
-            "c": 5,
-            "t": token,
-            "s": sender,
-            "i": 513,
-            "b": {"cns": ["PS4Z", "Sgx0", "zsui"], "rp": 3000, "rt": 180000, "sc": 1},
-        }
         body = b"\x00" + json.dumps(cmd, separators=(",", ":")).encode("utf-8")
         rem_len = 2 + len(topic) + len(body)
-
-        rl_bytes = bytearray()
-        x = rem_len
-        while True:
-            d = x % 128
-            x //= 128
-            if x > 0:
-                d |= 0x80
-            rl_bytes.append(d)
-            if x == 0:
-                break
-
-        mqtt_pkt = b"\x30" + bytes(rl_bytes) + len(topic).to_bytes(2, "big") + topic + body
+        mqtt_pkt = b"\x30" + _encode_mqtt_remaining_length(rem_len) + len(topic).to_bytes(2, "big") + topic + body
 
         seq_to_send = (self.raw_srv_seq + self.srv_to_inv_offset) & 0xFFFFFFFF
         ack_to_send = (self.raw_srv_ack + self.inv_to_srv_offset) & 0xFFFFFFFF
@@ -153,7 +147,41 @@ class MqttTcpInjector:
             / TCP(sport=self.srv_port, dport=self.inv_port, flags="PA", seq=seq_to_send, ack=ack_to_send)
             / Raw(load=mqtt_pkt)
         )
-
         self.srv_to_inv_offset += len(mqtt_pkt)
-        self.last_inject_ts = time.time()
         return frame, token
+
+    def build_injected_frame(self, inv_mac: Optional[str], rtr_mac: Optional[str]):
+        if not self.active or not self.dtu_id or not inv_mac or not rtr_mac:
+            return None
+
+        token = "".join(random.choices(string.ascii_letters + string.digits, k=8))
+        sender = "".join(random.choices(string.ascii_letters + string.digits, k=9))
+        cmd = {
+            "c": 5,
+            "t": token,
+            "s": sender,
+            "i": 513,
+            "b": {"cns": ["PS4Z", "Sgx0", "zsui"], "rp": 3000, "rt": 180000, "sc": 1},
+        }
+        self.last_inject_ts = time.time()
+        return self._wrap_rpc_frame(cmd, inv_mac)
+
+    def build_fc06_frame(self, register: int, value: int, inv_mac: Optional[str], rtr_mac: Optional[str]):
+        if not self.active or not self.dtu_id or not inv_mac or not rtr_mac:
+            return None
+
+        raw_req = b"\x05\x06" + register.to_bytes(2, "big") + value.to_bytes(2, "big")
+        modbus_frame = raw_req + _modbus_crc16(raw_req)
+        ci_b64 = base64.b64encode(modbus_frame).decode("ascii")
+
+        token = "".join(random.choices(string.ascii_letters + string.digits, k=8))
+        sender = "".join(random.choices(string.ascii_letters + string.digits, k=9))
+        cmd = {
+            "c": 5,
+            "t": token,
+            "s": sender,
+            "i": 503,
+            "b": {"ci": ci_b64, "no": 0, "rs": 0},
+        }
+        return self._wrap_rpc_frame(cmd, inv_mac)
+
