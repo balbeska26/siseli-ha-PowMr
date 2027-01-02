@@ -29,6 +29,7 @@ from .loggers import log, log_kv, log_payload_preview
 from .sensors import SENSORS
 from . import state as _state
 from .mqtt import (
+    CHARGER_SOURCE_OPTIONS,
     OUTPUT_SOURCE_OPTIONS,
     client,
     publish_availability,
@@ -57,16 +58,19 @@ logging.getLogger("scapy.runtime").setLevel(logging.ERROR)
 tcp_injector = MqttTcpInjector()
 INJECT_INTERVAL_SEC = 170
 
+
 def norm_mac(mac: Optional[str]) -> Optional[str]:
     if not mac:
         return None
     return mac.strip().lower().replace("-", ":")
+
 
 def send_layer2(frame, iface: Optional[str] = None) -> None:
     if iface:
         sendp(frame, verbose=False, iface=iface)
     else:
         sendp(frame, verbose=False)
+
 
 INV_MAC: Optional[str] = None
 RTR_MAC: Optional[str] = None
@@ -81,6 +85,7 @@ ENERGY_COUNTER_KEYS = (
 )
 
 GRID_IMPORT_DEADBAND_STEPS = 4.0
+
 
 def load_cached_state(path: str = STATE_CACHE_FILE) -> None:
     try:
@@ -115,8 +120,10 @@ def load_cached_state(path: str = STATE_CACHE_FILE) -> None:
     except Exception as e:
         log(f"[CACHE] Error loading state: {e}", level="error")
 
+
 OWN_MAC: Optional[str] = None
 DROPPED_NON_TARGET = {}
+
 
 def resolve_own_mac() -> Optional[str]:
     global OWN_MAC
@@ -127,6 +134,7 @@ def resolve_own_mac() -> Optional[str]:
     except Exception:
         OWN_MAC = None
     return OWN_MAC
+
 
 KNOWN_INVERTER_MACS = set()
 KNOWN_ROUTER_MACS = set()
@@ -239,9 +247,9 @@ def publish_powmr_live_block(address: int, values: list[int]) -> None:
                 2: "Only Solar (OSO)",
             }.get(values[35], f"Code {values[35]} (variant)"),
             "working_mode": {
-                0: "Utility first (USB)",
-                1: "Solar first (SUB)",
-                2: "SBU priority",
+                0: "USB",
+                1: "SUB",
+                2: "SBU",
                 3: "MKS",
             }.get(values[36], f"Code {values[36]} (variant)"),
             "mains_input_range": {
@@ -305,6 +313,7 @@ def _siseli_json(payload: bytes) -> Optional[dict]:
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
 
+
 def _modbus_crc(data: bytes) -> int:
     crc = 0xFFFF
     for byte in data:
@@ -313,13 +322,16 @@ def _modbus_crc(data: bytes) -> int:
             crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
     return crc
 
+
 def _valid_modbus_frame(frame: bytes) -> bool:
     return len(frame) >= 4 and _modbus_crc(frame[:-2]) == int.from_bytes(frame[-2:], "little")
+
 
 def _decode_live_register(data: bytes) -> int:
     if len(data) != 2:
         raise ValueError("a register must contain exactly two bytes")
     return int.from_bytes(data, "little")
+
 
 def _persist_modbus_registers() -> None:
     try:
@@ -327,6 +339,7 @@ def _persist_modbus_registers() -> None:
             json.dump(MODBUS_REGISTERS, file, sort_keys=True)
     except OSError as exc:
         log(f"[MODBUS CACHE ERROR] {exc}", level="error")
+
 
 def record_modbus_request(payload: bytes) -> None:
     message = _siseli_json(payload)
@@ -355,6 +368,7 @@ def record_modbus_request(payload: bytes) -> None:
     }
     PENDING_MODBUS[transaction] = request
     log_kv("[MODBUS REQUEST]", transaction=transaction, **request)
+
 
 def record_modbus_response(payload: bytes) -> None:
     message = _siseli_json(payload)
@@ -403,6 +417,7 @@ def record_modbus_response(payload: bytes) -> None:
         log_kv("[MODBUS REGISTER]", transaction=transaction, address=key, value=value)
     _persist_modbus_registers()
     publish_powmr_live_block(request["address"], register_values)
+
 
 def accept_local_telemetry_datagram(payload: bytes, source_ip: str) -> bool:
     if source_ip != LOCAL_TELEMETRY_SOURCE:
@@ -455,6 +470,7 @@ def accept_local_telemetry_datagram(payload: bytes, source_ip: str) -> bool:
     log_kv("[LOCAL TELEMETRY]", source=source_ip, address=address, registers=len(registers))
     return True
 
+
 def local_telemetry_listener() -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
         listener.bind(("0.0.0.0", LOCAL_TELEMETRY_PORT))
@@ -475,6 +491,7 @@ def local_telemetry_listener() -> None:
                 return
             if not accept_local_telemetry_datagram(payload, peer[0]):
                 log_kv("[LOCAL TELEMETRY REJECTED]", source=peer[0], bytes=len(payload))
+
 
 class ArpSpoofer:
     def resolve_macs(self) -> None:
@@ -512,6 +529,7 @@ class ArpSpoofer:
                 log(f"[ARP ERROR] {exc}", level="error")
 
             time.sleep(2)
+
 
 arp_spoofer = ArpSpoofer()
 
@@ -722,6 +740,11 @@ def handle_ha_control_command(control_name: str, command_value: str) -> None:
             val = OUTPUT_SOURCE_OPTIONS.index(command_value)
             reg_val = (5018, val)
             state_optimistic["working_mode"] = command_value
+    elif control_name == "charger_source_priority":
+        if command_value in CHARGER_SOURCE_OPTIONS:
+            val = CHARGER_SOURCE_OPTIONS.index(command_value)
+            reg_val = (5017, val)
+            state_optimistic["charging_priority_order"] = command_value
 
     if reg_val is None:
         log(f"[CONTROL] Unknown command {control_name}={command_value}", level="warning")
@@ -744,7 +767,6 @@ def handle_ha_control_command(control_name: str, command_value: str) -> None:
             publish_grouped_state(state_optimistic)
     except Exception as exc:
         log(f"[CONTROL ERROR] {exc}", level="error")
-
 def rpc_injector_loop() -> None:
     while _state.RUNNING:
         time.sleep(5)
@@ -925,4 +947,3 @@ if __name__ == "__main__":
         pass
     finally:
         shutdown()
-
