@@ -24,6 +24,11 @@ wheels/
 *.egg-info/
 .installed.cfg
 *.egg
+# Test & lint caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+
 
 # OS junk
 .DS_Store
