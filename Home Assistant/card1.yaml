@@ -1,89 +1,137 @@
 type: vertical-stack
 cards:
-  - type: entities
-    title: ? PowMr 4.2 kW � ������
-    show_header_toggle: false
-    entities:
-      - entity: sensor.powmr_inverter_rwb1_inverter_status
-        name: ����� ������
-        icon: mdi:solar-power-variant
-      - entity: sensor.powmr_inverter_rwb1_fault_description
-        name: ��������� ������
-        icon: mdi:alert-circle-check-outline
-      - entity: sensor.powmr_inverter_rwb1_output_source_priority
-        name: ��������� ������ (P01)
-        icon: mdi:source-branch
-      - entity: binary_sensor.powmr_inverter_rwb1_grid_available
-        name: ������� ���� 220�
-      - entity: binary_sensor.powmr_inverter_rwb1_mains_connected
-        name: ���� ����������
-        icon: mdi:transmission-tower
-      - entity: binary_sensor.powmr_inverter_rwb1_ac_active
-        name: AC ����� �������
-        icon: mdi:power-plug
-      - entity: binary_sensor.powmr_inverter_rwb1_on_battery
-        name: ������ �� ���
-        icon: mdi:battery-charging
-      - entity: binary_sensor.powmr_inverter_rwb1_load_enabled
-        name: �������� ��������
-        icon: mdi:power
-      - entity: binary_sensor.powmr_inverter_rwb1_pv_working
-        name: PV ��������� �������
-        icon: mdi:white-balance-sunny
-      - entity: binary_sensor.powmr_inverter_rwb1_mppt_charge_active
-        name: MPPT ����� �������
-        icon: mdi:solar-panel
-      - entity: sensor.powmr_inverter_rwb1_solar_coverage
-        name: �������� �������� �������
-
-  - type: horizontal-stack
+  - type: grid
+    columns: 2
+    square: false
     cards:
-      - type: gauge
-        entity: sensor.powmr_inverter_rwb1_pv_total_power
-        name: ������ (PV)
-        unit: ��
-        min: 0
-        max: 4200
-        severity:
-          green: 500
-          yellow: 100
-          red: 0
-      - type: gauge
-        entity: sensor.powmr_inverter_rwb1_load_active_power
-        name: ��������
-        unit: ��
-        min: 0
-        max: 4200
-        severity:
-          green: 0
-          yellow: 2500
-          red: 3600
-
+      - type: tile
+        entity: sensor.inverter_1_pv_siseli_pv_power
+        name: Солнечные панели (Вт)
+        icon: mdi:solar-power-variant
+        color: amber
+      - type: tile
+        entity: sensor.inverter_1_load_siseli_output_active_power
+        name: Нагрузка дома (Вт)
+        icon: mdi:home-lightning-bolt
+        color: blue
+      - type: tile
+        entity: sensor.inverter_1_battery_siseli_battery_voltage
+        name: Батарея (В)
+        icon: mdi:battery-high
+        color: green
+      - type: tile
+        entity: sensor.inverter_1_load_siseli_inverter_temperature
+        name: Температура (°C)
+        icon: mdi:thermometer
+        color: deep-orange
   - type: entities
-    title: ?? ��������� ������, ���� � �����
+    title: Управление инвертором
     show_header_toggle: false
     entities:
-      - entity: sensor.powmr_inverter_rwb1_pv_voltage
-        name: ���������� PV
-      - entity: sensor.powmr_inverter_rwb1_pv_current
-        name: ��� PV
-      - entity: sensor.powmr_inverter_rwb1_pv_power
-        name: �������� PV
-      - entity: sensor.powmr_inverter_rwb1_grid_voltage
-        name: ���������� ���� (����)
-      - entity: sensor.powmr_inverter_rwb1_grid_frequency
-        name: ������� ����
-      - entity: sensor.powmr_inverter_rwb1_grid_import_power
-        name: ����������� �� ���� (������)
-      - entity: sensor.powmr_inverter_rwb1_grid_export_power
-        name: ������ � ���� / ������� (������)
-      - entity: sensor.powmr_inverter_rwb1_output_voltage
-        name: �������� ����������
-      - entity: sensor.powmr_inverter_rwb1_output_frequency
-        name: �������� �������
-      - entity: sensor.powmr_inverter_rwb1_load_active_power
-        name: �������� �������� ��������
-      - entity: sensor.powmr_inverter_rwb1_load_apparent_power
-        name: ������ �������� ��������
-      - entity: sensor.powmr_inverter_rwb1_load_percentage
-        name: �������� ���������
+      - entity: select.inverter_1_diagnostics_siseli_output_source_priority
+        name: Приоритет нагрузки (P01)
+      - entity: switch.inverter_1_diagnostics_siseli_lcd_backlight
+        name: Подсветка ЖК-экрана
+      - entity: switch.inverter_1_diagnostics_siseli_rgb_led_light
+        name: RGB-подсветка корпуса
+      - entity: select.inverter_1_diagnostics_siseli_charger_source_priority
+  - type: entities
+    title: Генерация и аккумулятор
+    entities:
+      - entity: sensor.inverter_1_pv_siseli_pv_voltage
+        name: Напряжение PV
+      - entity: sensor.inverter_1_pv_siseli_pv_power
+        name: Мощность PV
+      - entity: sensor.inverter_1_siseli_calculated_generation_power
+        name: Расчётная генерация PV
+      - entity: sensor.inverter_1_pv_siseli_solar_charging_switch
+        name: Солнечная зарядка
+      - type: divider
+      - entity: sensor.inverter_1_battery_siseli_battery_voltage
+        name: Напряжение АКБ
+      - entity: sensor.inverter_1_battery_siseli_battery_capacity
+        name: Заряд АКБ (%)
+      - entity: sensor.inverter_1_battery_siseli_battery_discharge_current
+        name: Ток разряда АКБ
+      - entity: sensor.inverter_1_siseli_calculated_battery_charge_power
+        name: Мощность заряда АКБ
+      - entity: sensor.inverter_1_siseli_calculated_battery_discharge_power
+        name: Мощность разряда АКБ
+      - entity: sensor.inverter_1_battery_siseli_charger_status
+        name: Статус зарядного устройства
+      - entity: sensor.inverter_1_battery_siseli_battery_status
+        name: Состояние АКБ
+      - entity: binary_sensor.inverter_1_battery_siseli_on_battery
+        name: Работа от батареи
+  - type: entities
+    title: Сеть и выход 230В
+    entities:
+      - entity: binary_sensor.inverter_1_grid_siseli_grid_active
+        name: Наличие сети
+      - entity: sensor.inverter_1_grid_siseli_ac_input_voltage
+        name: Напряжение сети
+      - entity: sensor.inverter_1_grid_siseli_mains_frequency
+        name: Частота сети
+      - type: divider
+      - entity: binary_sensor.inverter_1_load_siseli_output_enabled
+        name: Выход инвертора активен
+      - entity: sensor.inverter_1_load_siseli_output_voltage
+        name: Выходное напряжение
+      - entity: sensor.inverter_1_load_siseli_output_frequency
+        name: Выходная частота
+      - entity: sensor.inverter_1_load_siseli_output_active_power
+        name: Активная нагрузка (Вт)
+      - entity: sensor.inverter_1_load_siseli_output_apparent_power
+        name: Полная мощность (ВА)
+      - entity: sensor.inverter_1_load_siseli_output_load_percent
+        name: Загрузка инвертора (%)
+  - type: entities
+    title: Счётчики энергии
+    entities:
+      - entity: sensor.inverter_1_siseli_calculated_battery_charge_energy
+        name: Заряд АКБ (кВт·ч)
+      - entity: sensor.inverter_1_siseli_calculated_battery_discharge_energy
+        name: Разряд АКБ (кВт·ч)
+  - type: entities
+    title: Настройки и диагностика
+    entities:
+      - entity: sensor.inverter_1_diagnostics_siseli_status_code
+        name: Режим работы инвертора
+      - entity: sensor.inverter_1_diagnostics_siseli_p01_output_source_priority
+        name: Текущий приоритет (P01)
+      - entity: sensor.inverter_1_diagnostics_siseli_p16_charger_source_priority
+        name: Приоритет зарядки (P16)
+      - entity: sensor.inverter_1_grid_siseli_p03_ac_input_voltage_range
+        name: Диапазон входного напряжения (P03)
+      - entity: sensor.inverter_1_battery_siseli_p05_battery_type
+        name: Тип аккумулятора (P05)
+      - entity: sensor.inverter_1_load_siseli_p09_output_frequency
+        name: Выходная частота (P09)
+      - entity: sensor.inverter_1_load_siseli_p10_output_voltage
+        name: Выходное напряжение (P10)
+      - entity: sensor.inverter_1_diagnostics_siseli_p02_maximum_total_charging_current
+        name: Макс. общий ток заряда (P02)
+      - entity: sensor.inverter_1_battery_siseli_p11_maximum_utility_charging_current
+        name: Макс. ток заряда от сети (P11)
+      - entity: sensor.inverter_1_grid_siseli_p12_back_to_utility_voltage
+        name: Возврат на сеть (P12)
+      - entity: sensor.inverter_1_battery_siseli_p13_back_to_battery_voltage
+        name: Возврат на АКБ (P13)
+      - entity: sensor.inverter_1_diagnostics_siseli_p26_bulk_charging_voltage
+        name: Напряжение основного заряда (P26)
+      - entity: sensor.inverter_1_diagnostics_siseli_p27_float_charging_voltage
+        name: Напряжение буферного заряда (P27)
+      - entity: sensor.inverter_1_diagnostics_siseli_p29_low_dc_cut_off_voltage
+        name: Напряжение отключения АКБ (P29)
+      - entity: sensor.inverter_1_battery_siseli_p31_battery_equalization_voltage
+        name: Напряжение выравнивания (P31)
+      - entity: sensor.inverter_1_battery_siseli_p33_equalization_time
+        name: Время выравнивания (P33)
+      - entity: sensor.inverter_1_battery_siseli_p34_equalization_timeout
+        name: Таймаут выравнивания (P34)
+      - entity: sensor.inverter_1_battery_siseli_p35_equalization_interval
+        name: Интервал выравнивания (P35)
+      - entity: sensor.inverter_1_load_siseli_dual_output_turn_off_voltage
+        name: Напряжение откл. второго выхода
+      - entity: sensor.inverter_1_diagnostics_siseli_rated_power
+        name: Номинальная мощность
